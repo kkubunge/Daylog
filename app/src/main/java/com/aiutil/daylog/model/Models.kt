@@ -252,6 +252,9 @@ data class DaylogSettings(
     val autoScanStepBackDaily: Boolean = true,
     val autoScanCursorEndKey: String = "",
     val autoScanAiSummary: Boolean = true,
+    // 원터치 인앱 업데이트 설정
+    val autoCheckUpdateOnLaunch: Boolean = true,
+    val skippedUpdateVersionCode: Int = 0,
 ) {
     fun isSnsPlatformEnabled(platform: SnsPlatform): Boolean {
         return collectSns && platform.name !in disabledSnsPlatforms

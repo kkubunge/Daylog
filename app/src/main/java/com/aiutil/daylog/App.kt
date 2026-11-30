@@ -10,6 +10,7 @@ import com.aiutil.daylog.data.ScanHistoryStore
 import com.aiutil.daylog.data.SettingsStore
 import com.aiutil.daylog.data.SnsCaptureStore
 import com.aiutil.daylog.location.GeocodingHelper
+import com.aiutil.daylog.update.AppUpdater
 import java.io.File
 
 /**
@@ -36,7 +37,11 @@ class App : Application() {
             geocoder = geocoder,
         )
         gemini = GeminiClient()
+        updater = AppUpdater(applicationContext)
         ScheduledScanScheduler.syncSchedule(this, settings.settings.value)
+        if (settings.settings.value.autoCheckUpdateOnLaunch) {
+            updater.checkForUpdate(silentIfUpToDate = true)
+        }
     }
 
     companion object {
@@ -65,6 +70,9 @@ class App : Application() {
             private set
 
         lateinit var gemini: GeminiClient
+            private set
+
+        lateinit var updater: AppUpdater
             private set
     }
 }

@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -84,10 +86,12 @@ import com.aiutil.daylog.model.SnsPlatform
 import com.aiutil.daylog.ui.calendar.CalendarScreen
 import com.aiutil.daylog.ui.components.PhotoLightboxDialog
 import com.aiutil.daylog.ui.components.PlacesMapOverlay
+import com.aiutil.daylog.ui.components.UpdateBannerCard
 import com.aiutil.daylog.ui.editor.DayDetailSheet
 import com.aiutil.daylog.ui.feed.FeedScreen
 import com.aiutil.daylog.ui.places.PlacesScreen
 import com.aiutil.daylog.ui.settings.SettingsSheet
+import com.aiutil.daylog.update.UpdateUiState
 import com.aiutil.daylog.util.DateUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -136,6 +140,8 @@ fun AppRoot(
     val scanLogsByDate by App.scanHistory.dateLogs.collectAsState()
     val scheduledRuns by App.scanHistory.runLogs.collectAsState()
     val isTrackingRunning by LocationTrackerService.isRunning.collectAsState()
+    val updateState by App.updater.state.collectAsState()
+    val hasAvailableUpdate = updateState is UpdateUiState.UpdateAvailable
 
     val todayKey = DateUtils.todayKey()
     val recordsByDate = remember(records) { records.associateBy { it.dateKey } }
@@ -750,7 +756,13 @@ fun AppRoot(
                         Icon(Icons.Default.Refresh, contentDescription = "선택 날짜 새로고침")
                     }
                     IconButton(onClick = { showSettings = true }) {
-                        Icon(Icons.Default.Settings, contentDescription = "설정")
+                        if (hasAvailableUpdate) {
+                            BadgedBox(badge = { Badge() }) {
+                                Icon(Icons.Default.Settings, contentDescription = "설정")
+                            }
+                        } else {
+                            Icon(Icons.Default.Settings, contentDescription = "설정")
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
@@ -782,12 +794,29 @@ fun AppRoot(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            when (activeTab) {
+            UpdateBannerCard(
+                updateState = updateState,
+                skippedVersionCode = settings.skippedUpdateVersionCode,
+                onStartUpdate = { info -> App.updater.startDownloadAndInstall(info) },
+                onRetryInstall = { info, path -> App.updater.triggerInstallAgain(info, path) },
+                onOpenPermissionSettings = { App.updater.openUnknownSourcesSettings(context) },
+                onSkipVersion = { code ->
+                    App.settings.update { it.copy(skippedUpdateVersionCode = code) }
+                },
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .weight(1f),
+            ) {
+                when (activeTab) {
                 DaylogTab.CALENDAR -> CalendarScreen(
                     todayKey = todayKey,
                     selectedDateKey = selectedDateKey,
@@ -864,6 +893,7 @@ fun AppRoot(
                     onOpenPlacesMap = { title, places -> mapOverlayState = MapOverlayState(title, places) },
                 )
             }
+            }
         }
     }
 
@@ -924,6 +954,11 @@ fun AppRoot(
                 aliases = aliases,
                 scanLogsByDate = scanLogsByDate,
                 scheduledRuns = scheduledRuns,
+                updateState = updateState,
+                onCheckUpdate = { App.updater.checkForUpdate(silentIfUpToDate = false) },
+                onStartUpdate = { info -> App.updater.startDownloadAndInstall(info) },
+                onRetryInstall = { info, path -> App.updater.triggerInstallAgain(info, path) },
+                onOpenInstallPermissionSettings = { App.updater.openUnknownSourcesSettings(context) },
                 onDismiss = { showSettings = false },
                 onRequestRuntimePermissions = onRequestRuntimePermissions,
                 onRequestBackgroundLocation = onRequestBackgroundLocation,

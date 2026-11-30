@@ -68,6 +68,8 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         refreshPermissions()
         syncLocationServiceState()
+        // 사용자가 '출처를 알 수 없는 앱 설치' 권한을 허용하고 돌아오면 즉시 설치 창을 띄운다.
+        App.updater.resumePendingInstallIfPermitted()
     }
 
     override fun onNewIntent(intent: Intent) {

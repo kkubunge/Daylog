@@ -2,9 +2,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- 역지오코딩(좌표 → 주소 변환)용 네트워크 -->
+    <!-- 역지오코딩(좌표 → 주소 변환) 및 인앱 업데이트용 네트워크 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- 앱 내에서 내려받은 업데이트 APK를 바로 덮어쓰기 설치하기 위한 권한 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- 사진 접근 및 사진 EXIF 위치 메타데이터 읽기 -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />

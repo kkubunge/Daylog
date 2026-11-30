@@ -74,6 +74,9 @@ import com.aiutil.daylog.model.PermissionStatus
 import com.aiutil.daylog.model.SavedPlaceAlias
 import com.aiutil.daylog.model.ScheduledRunLog
 import com.aiutil.daylog.model.SnsPlatform
+import com.aiutil.daylog.ui.components.UpdateCenterCard
+import com.aiutil.daylog.update.RemoteVersionInfo
+import com.aiutil.daylog.update.UpdateUiState
 import com.aiutil.daylog.util.DateUtils
 import java.util.Locale
 
@@ -142,6 +145,11 @@ fun SettingsSheet(
     aliases: List<SavedPlaceAlias> = emptyList(),
     scanLogsByDate: Map<String, DateScanLog> = emptyMap(),
     scheduledRuns: List<ScheduledRunLog> = emptyList(),
+    updateState: UpdateUiState = UpdateUiState.Idle,
+    onCheckUpdate: () -> Unit = {},
+    onStartUpdate: (RemoteVersionInfo) -> Unit = {},
+    onRetryInstall: (RemoteVersionInfo, String) -> Unit = { _, _ -> },
+    onOpenInstallPermissionSettings: () -> Unit = {},
     onDismiss: () -> Unit,
     onRequestRuntimePermissions: () -> Unit,
     onRequestBackgroundLocation: () -> Unit,
@@ -236,6 +244,21 @@ fun SettingsSheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (currentSubPage == null) {
+                    // 원터치 인앱 업데이트 센터
+                    item(key = "in_app_update") {
+                        UpdateCenterCard(
+                            updateState = updateState,
+                            autoCheckOnLaunch = settings.autoCheckUpdateOnLaunch,
+                            onCheckUpdate = onCheckUpdate,
+                            onStartUpdate = onStartUpdate,
+                            onRetryInstall = onRetryInstall,
+                            onOpenPermissionSettings = onOpenInstallPermissionSettings,
+                            onToggleAutoCheck = { checked ->
+                                onUpdateSettings { it.copy(autoCheckUpdateOnLaunch = checked) }
+                            },
+                        )
+                    }
+
                     // 1차 메뉴 그룹 목록
                     SettingsGroup.entries.forEach { group ->
                         val pages = SettingsSubPage.entries.filter { it.group == group }

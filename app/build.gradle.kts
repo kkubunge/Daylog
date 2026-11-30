@@ -14,12 +14,16 @@ android {
         minSdk = 24
         targetSdk = 35
         // CI가 실행 번호를 넘겨준다. 올라가야 안드로이드가 '업데이트'로 취급한다.
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
-        versionName = "2.0.0"
+        val ciVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+        val ciVersionName = (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() } ?: "2.0.0"
+        val buildId = (project.findProperty("buildId") as String?)?.takeIf { it.isNotBlank() } ?: "local"
 
-        val buildId = (project.findProperty("buildId") as String?)?.takeIf { it.isNotBlank() }
-            ?: "local"
+        versionCode = ciVersionCode
+        versionName = ciVersionName
+
         buildConfigField("String", "BUILD_ID", "\"$buildId\"")
+        buildConfigField("String", "GITHUB_REPO", "\"kkubunge/Daylog\"")
+        buildConfigField("String", "APK_ASSET_NAME", "\"Daylog-debug.apk\"")
     }
 
     signingConfigs {
