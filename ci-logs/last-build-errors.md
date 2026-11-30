@@ -1,7 +1,7 @@
 # 빌드 실패 로그
 
-- commit: `6d8fdf2edf679b25d572e38557310378f55530e9`
-- run: https://github.com/kkubunge/Daylog/actions/runs/46331593759
+- commit: `9ca03305ba8fef91d88c871f34b860acb54f6c8d`
+- run: https://github.com/kkubunge/Daylog/actions/runs/46526479644
 
 ## 컴파일 오류 (e: / FAILURE / what went wrong)
 ```
@@ -9,50 +9,40 @@
 > Task :app:preBuild UP-TO-DATE
 > Task :app:preDebugBuild UP-TO-DATE
 > Task :app:generateDebugBuildConfig
-> Task :app:generateDebugResValues
+> Task :app:generateDebugResValues FROM-CACHE
 > Task :app:checkDebugAarMetadata
 > Task :app:mapDebugSourceSetPaths
-> Task :app:generateDebugResources
-> Task :app:packageDebugResources
-> Task :app:mergeDebugResources
+> Task :app:generateDebugResources FROM-CACHE
+> Task :app:mergeDebugResources FROM-CACHE
+> Task :app:packageDebugResources FROM-CACHE
+> Task :app:parseDebugLocalResources FROM-CACHE
 > Task :app:createDebugCompatibleScreenManifests
-> Task :app:extractDeepLinksDebug
-> Task :app:parseDebugLocalResources
+> Task :app:extractDeepLinksDebug FROM-CACHE
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
+> Task :app:javaPreCompileDebug FROM-CACHE
 > Task :app:preDebugUnitTestBuild UP-TO-DATE
-> Task :app:javaPreCompileDebug
-> Task :app:javaPreCompileDebugUnitTest
-> Task :app:processDebugManifestForPackage
+> Task :app:javaPreCompileDebugUnitTest FROM-CACHE
 > Task :app:mergeDebugNativeDebugMetadata NO-SOURCE
 > Task :app:mergeDebugShaders
 > Task :app:compileDebugShaders NO-SOURCE
 > Task :app:generateDebugAssets UP-TO-DATE
 > Task :app:mergeDebugAssets
-> Task :app:compressDebugAssets
-> Task :app:desugarDebugFileDependencies
-> Task :app:processDebugResources
+> Task :app:compressDebugAssets FROM-CACHE
+> Task :app:desugarDebugFileDependencies FROM-CACHE
+> Task :app:mergeDebugJniLibFolders
+> Task :app:processDebugManifestForPackage
 > Task :app:checkDebugDuplicateClasses
-> Task :app:compileDebugKotlin
-> Task :app:mergeExtDexDebug
-> Task :app:compileDebugKotlin
-> Task :app:compileDebugJavaWithJavac
-> Task :app:processDebugJavaRes
-> Task :app:bundleDebugClassesToRuntimeJar
-> Task :app:bundleDebugClassesToCompileJar
-> Task :app:dexBuilderDebug
-> Task :app:mergeDebugGlobalSynthetics
-> Task :app:compileDebugUnitTestKotlin FAILED
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:118:26 Cannot infer type for this parameter. Please specify it explicitly.
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:119:13 Cannot infer type for this parameter. Please specify it explicitly.
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:119:32 Unresolved reference 'AudioRecordingInfo'.
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:128:32 Unresolved reference 'AudioRecordingInfo'.
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:139:21 Cannot infer type for this parameter. Please specify it explicitly.
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:141:13 Cannot infer type for this parameter. Please specify it explicitly.
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:141:32 Unresolved reference 'CallMatchCandidate'.
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:149:32 Unresolved reference 'CallMatchCandidate'.
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:157:32 Unresolved reference 'CallMatchCandidate'.
-> Task :app:mergeDebugJavaResource
+> Task :app:mergeExtDexDebug FROM-CACHE
+> Task :app:processDebugResources
+> Task :app:mergeLibDexDebug FROM-CACHE
+> Task :app:validateSigningDebug
+> Task :app:writeDebugAppMetadata
+> Task :app:mergeDebugNativeLibs
+> Task :app:writeDebugSigningConfigVersions
+> Task :app:stripDebugDebugSymbols
+> Task :app:compileDebugKotlin FAILED
+e: file:///home/runner/work/Daylog/Daylog/app/src/main/java/com/aiutil/daylog/collector/ScheduledScanWorker.kt:93:21 Suspension functions can only be called within coroutine body.
 FAILURE: Build failed with an exception.
 * What went wrong:
 > A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
@@ -65,79 +55,55 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 
 ## 전체 로그 끝부분 (400줄)
 ```
-
-Welcome to Gradle 8.9!
-
-Here are the highlights of this release:
- - Enhanced Error and Warning Messages
- - IDE Integration Improvements
- - Daemon JVM Information
-
-For more details see https://docs.gradle.org/8.9/release-notes.html
-
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.9/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 > Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
 > Task :app:preBuild UP-TO-DATE
 > Task :app:preDebugBuild UP-TO-DATE
 > Task :app:generateDebugBuildConfig
-> Task :app:generateDebugResValues
+> Task :app:generateDebugResValues FROM-CACHE
 > Task :app:checkDebugAarMetadata
 > Task :app:mapDebugSourceSetPaths
-> Task :app:generateDebugResources
-> Task :app:packageDebugResources
-> Task :app:mergeDebugResources
+> Task :app:generateDebugResources FROM-CACHE
+> Task :app:mergeDebugResources FROM-CACHE
+> Task :app:packageDebugResources FROM-CACHE
+> Task :app:parseDebugLocalResources FROM-CACHE
 > Task :app:createDebugCompatibleScreenManifests
-> Task :app:extractDeepLinksDebug
-> Task :app:parseDebugLocalResources
+> Task :app:extractDeepLinksDebug FROM-CACHE
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
+> Task :app:javaPreCompileDebug FROM-CACHE
 > Task :app:preDebugUnitTestBuild UP-TO-DATE
-> Task :app:javaPreCompileDebug
-> Task :app:javaPreCompileDebugUnitTest
-> Task :app:processDebugManifestForPackage
+> Task :app:javaPreCompileDebugUnitTest FROM-CACHE
 > Task :app:mergeDebugNativeDebugMetadata NO-SOURCE
 > Task :app:mergeDebugShaders
 > Task :app:compileDebugShaders NO-SOURCE
 > Task :app:generateDebugAssets UP-TO-DATE
 > Task :app:mergeDebugAssets
-> Task :app:compressDebugAssets
-> Task :app:desugarDebugFileDependencies
-> Task :app:processDebugResources
+> Task :app:compressDebugAssets FROM-CACHE
+> Task :app:desugarDebugFileDependencies FROM-CACHE
+> Task :app:mergeDebugJniLibFolders
+> Task :app:processDebugManifestForPackage
 > Task :app:checkDebugDuplicateClasses
-> Task :app:compileDebugKotlin
-> Task :app:mergeExtDexDebug
+> Task :app:mergeExtDexDebug FROM-CACHE
+> Task :app:processDebugResources
+> Task :app:mergeLibDexDebug FROM-CACHE
+> Task :app:validateSigningDebug
+> Task :app:writeDebugAppMetadata
+> Task :app:mergeDebugNativeLibs
+> Task :app:writeDebugSigningConfigVersions
 
-> Task :app:compileDebugKotlin
-w: file:///home/runner/work/Daylog/Daylog/app/src/main/java/com/aiutil/daylog/data/DaylogStore.kt:289:16 Redundant creation of Json format. Creating instances for each usage can be slow.
-w: file:///home/runner/work/Daylog/Daylog/app/src/main/java/com/aiutil/daylog/ui/AppRoot.kt:772:49 'val Icons.Filled.FormatListBulleted: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.FormatListBulleted.
-w: file:///home/runner/work/Daylog/Daylog/app/src/main/java/com/aiutil/daylog/ui/components/DaylogComponents.kt:537:60 'val Icons.Filled.ReceiptLong: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.ReceiptLong.
+> Task :app:stripDebugDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so.
 
-> Task :app:compileDebugJavaWithJavac
-> Task :app:processDebugJavaRes
-> Task :app:bundleDebugClassesToRuntimeJar
-> Task :app:bundleDebugClassesToCompileJar
-> Task :app:dexBuilderDebug
-> Task :app:mergeDebugGlobalSynthetics
-
-> Task :app:compileDebugUnitTestKotlin FAILED
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:118:26 Cannot infer type for this parameter. Please specify it explicitly.
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:119:13 Cannot infer type for this parameter. Please specify it explicitly.
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:119:32 Unresolved reference 'AudioRecordingInfo'.
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:128:32 Unresolved reference 'AudioRecordingInfo'.
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:139:21 Cannot infer type for this parameter. Please specify it explicitly.
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:141:13 Cannot infer type for this parameter. Please specify it explicitly.
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:141:32 Unresolved reference 'CallMatchCandidate'.
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:149:32 Unresolved reference 'CallMatchCandidate'.
-e: file:///home/runner/work/Daylog/Daylog/app/src/test/java/com/aiutil/daylog/collector/PhoneDataCollectorHelperTest.kt:157:32 Unresolved reference 'CallMatchCandidate'.
-
-> Task :app:mergeDebugJavaResource
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_2-1796000054085.json
+> Task :app:compileDebugKotlin FAILED
+e: file:///home/runner/work/Daylog/Daylog/app/src/main/java/com/aiutil/daylog/collector/ScheduledScanWorker.kt:93:21 Suspension functions can only be called within coroutine body.
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/build_apk-1796077397384.json
 
 FAILURE: Build failed with an exception.
 
 * What went wrong:
-Execution failed for task ':app:compileDebugUnitTestKotlin'.
+Execution failed for task ':app:compileDebugKotlin'.
 > A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
    > Compilation error. See log for more details
 
@@ -147,7 +113,7 @@ Execution failed for task ':app:compileDebugUnitTestKotlin'.
 > Get more help at https://help.gradle.org.
 
 * Exception is:
-org.gradle.api.tasks.TaskExecutionException: Execution failed for task ':app:compileDebugUnitTestKotlin'.
+org.gradle.api.tasks.TaskExecutionException: Execution failed for task ':app:compileDebugKotlin'.
 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.lambda$executeIfValid$1(ExecuteActionsTaskExecuter.java:130)
 	at org.gradle.internal.Try$Failure.ifSuccessfulOrElse(Try.java:293)
 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.executeIfValid(ExecuteActionsTaskExecuter.java:128)
@@ -341,6 +307,6 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 	... 2 more
 
 
-BUILD FAILED in 3m 46s
-31 actionable tasks: 31 executed
+BUILD FAILED in 19s
+30 actionable tasks: 18 executed, 12 from cache
 ```
