@@ -1672,6 +1672,25 @@ class PhoneDataCollector(
         return resolved
     }
 
+    internal data class AudioRecordingInfo(
+        val uri: String,
+        val displayName: String,
+        val folderPath: String,
+        val dateModifiedMs: Long,
+        val dateAddedMs: Long = 0L,
+        val durationMs: Long = 0L,
+        val parsedNameTimestampMs: Long? = null,
+        val sourcePriority: Int = 1,
+    )
+
+    internal data class CallMatchCandidate(
+        val callKey: String,
+        val callStartMs: Long,
+        val durationSec: Long,
+        val personName: String,
+        val rawNumber: String,
+    )
+
     companion object {
         private const val MAX_EXIF_READ_PER_SCAN = 120
         const val GCAL_ACTIVITY_PREFIX = "gcal_"
@@ -1775,25 +1794,6 @@ class PhoneDataCollector(
         )
         private val REGEX_KR_PHONE_IN_NAME = Regex(
             "(?<!\\d)(01[016789][-_.\\s]?\\d{3,4}[-_.\\s]?\\d{4}|0\\d{1,2}[-_.\\s]?\\d{3,4}[-_.\\s]?\\d{4})(?!\\d)"
-        )
-
-        internal data class AudioRecordingInfo(
-            val uri: String,
-            val displayName: String,
-            val folderPath: String,
-            val dateModifiedMs: Long,
-            val dateAddedMs: Long = 0L,
-            val durationMs: Long = 0L,
-            val parsedNameTimestampMs: Long? = null,
-            val sourcePriority: Int = 1,
-        )
-
-        internal data class CallMatchCandidate(
-            val callKey: String,
-            val callStartMs: Long,
-            val durationSec: Long,
-            val personName: String,
-            val rawNumber: String,
         )
 
         private fun buildFolderContext(relPath: String, bucket: String, dataPath: String): String {
