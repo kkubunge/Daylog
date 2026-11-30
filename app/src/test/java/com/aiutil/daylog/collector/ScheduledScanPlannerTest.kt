@@ -1,5 +1,8 @@
 package com.aiutil.daylog.collector
 
+import com.aiutil.daylog.model.ActivityItem
+import com.aiutil.daylog.model.ActivityType
+import com.aiutil.daylog.model.DayRecord
 import com.aiutil.daylog.model.DaylogSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -50,5 +53,35 @@ class ScheduledScanPlannerTest {
         assertEquals(18, resCal.get(Calendar.DAY_OF_MONTH))
         assertEquals(2, resCal.get(Calendar.HOUR_OF_DAY))
         assertEquals(0, resCal.get(Calendar.MINUTE))
+    }
+
+    @Test
+    fun `스캔 결과 로그 생성 시 통화 건수와 AI 요약 완료 통화 건수를 함께 집계한다`() {
+        val rec = DayRecord(
+            dateKey = "2026-11-20",
+            activities = listOf(
+                ActivityItem(
+                    id = "c1",
+                    dateKey = "2026-11-20",
+                    timestampMs = 1_700_000_000_000L,
+                    type = ActivityType.CALL,
+                    title = "김팀장",
+                    detail = "수신 · 1분 · 녹음 있음(ixio)",
+                    audioUri = "content://media/external/audio/media/1",
+                    aiCallSummary = "• 내일 오전 10시 회의 일정 확정",
+                ),
+                ActivityItem(
+                    id = "c2",
+                    dateKey = "2026-11-20",
+                    timestampMs = 1_700_000_100_000L,
+                    type = ActivityType.CALL,
+                    title = "홍길동",
+                    detail = "발신 · 30초",
+                ),
+            ),
+        )
+        val log = ScheduledScanPlanner.toDateScanLog(rec, scannedAtMs = 1_700_000_500_000L, isScheduled = true)
+        assertEquals(2, log.callCount)
+        assertEquals(1, log.summarizedCallCount)
     }
 }

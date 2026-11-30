@@ -78,4 +78,30 @@ class GeminiClientTest {
         assertTrue(ctx.contains("스타벅스 영수증 4,500원"))
         assertTrue(ctx.contains("김팀장"))
     }
+
+    @Test
+    fun `ixio 및 T전화 오디오 파일의 비표준 MIME과 매직 바이트를 Gemini 지원 MIME으로 정규화한다`() {
+        assertEquals(
+            "audio/mp4",
+            resolveGeminiAudioMimeType("audio/x-m4a", "content://media/external/audio/media/10"),
+        )
+        assertEquals(
+            "audio/amr",
+            resolveGeminiAudioMimeType("application/octet-stream", "file:///storage/emulated/0/Recordings/TPhoneCallRecords/a.amr"),
+        )
+        val amrHeader = "#!AMR\n000000".toByteArray(Charsets.ISO_8859_1)
+        assertEquals(
+            "audio/amr",
+            resolveGeminiAudioMimeType(null, "content://media/external/file/99", amrHeader),
+        )
+        val m4aHeader = byteArrayOf(
+            0, 0, 0, 24,
+            'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(),
+            'M'.code.toByte(), '4'.code.toByte(), 'A'.code.toByte(), ' '.code.toByte(),
+        )
+        assertEquals(
+            "audio/mp4",
+            resolveGeminiAudioMimeType("application/octet-stream", "content://media/external/audio/media/55", m4aHeader),
+        )
+    }
 }

@@ -231,6 +231,7 @@ data class DaylogSettings(
     val collectPayments: Boolean = true,
     val collectCalls: Boolean = true,
     val matchCallRecordings: Boolean = true,
+    val customRecordingTreeUri: String = "",
     val collectSms: Boolean = true,
     val filterSpamSms: Boolean = true,
     val collectSns: Boolean = true,
@@ -250,6 +251,7 @@ data class DaylogSettings(
     val autoScanChunkDays: Int = 100,
     val autoScanStepBackDaily: Boolean = true,
     val autoScanCursorEndKey: String = "",
+    val autoScanAiSummary: Boolean = true,
 ) {
     fun isSnsPlatformEnabled(platform: SnsPlatform): Boolean {
         return collectSns && platform.name !in disabledSnsPlatforms
@@ -289,6 +291,8 @@ data class DateScanLog(
     val placeCount: Int = 0,
     val photoCount: Int = 0,
     val paymentCount: Int = 0,
+    val callCount: Int = 0,
+    val summarizedCallCount: Int = 0,
     val activityCount: Int = 0,
     val errorMessage: String = "",
 )

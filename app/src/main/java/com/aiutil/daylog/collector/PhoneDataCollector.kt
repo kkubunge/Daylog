@@ -6,9 +6,11 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.CalendarContract
 import android.provider.CallLog
 import android.provider.ContactsContract
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.Telephony
 import androidx.core.content.ContextCompat
@@ -28,6 +30,8 @@ import com.aiutil.daylog.model.PlaceVisit
 import com.aiutil.daylog.util.DateUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Calendar
 
 /**
  * 선택한 날짜(또는 기간)의 사진(+EXIF GPS), 통화, 문자, SNS, GPS 체류 장소를
@@ -126,8 +130,10 @@ class PhoneDataCollector(
             emptyMap()
         }
 
-        val callRecordings = if (settings.collectCalls && settings.matchCallRecordings && hasAudioPermission()) {
-            queryCallRecordings(startMs, endMs)
+        val canQueryRecordings = settings.collectCalls && settings.matchCallRecordings &&
+            (hasAudioPermission() || settings.customRecordingTreeUri.isNotBlank())
+        val callRecordings = if (canQueryRecordings) {
+            queryCallRecordings(startMs, endMs, settings)
         } else {
             emptyList()
         }
@@ -218,6 +224,9 @@ class PhoneDataCollector(
             val prevCallSummaries = current?.activities.orEmpty()
                 .filter { it.aiCallSummary.isNotBlank() }
                 .associate { it.id to it.aiCallSummary }
+            val prevCallAudioUris = current?.activities.orEmpty()
+                .filter { it.type == ActivityType.CALL && it.audioUri.isNotBlank() }
+                .associate { it.id to it.audioUri }
             val manualNotes = current?.activities.orEmpty().filter { act ->
                 act.type == ActivityType.NOTE && (!shouldSyncCalendar || !act.id.startsWith("gcal_"))
             }
@@ -233,11 +242,18 @@ class PhoneDataCollector(
                 .distinctBy { it.id }
                 .map { act ->
                     val savedSummary = prevCallSummaries[act.id].orEmpty()
-                    if (act.aiCallSummary.isBlank() && savedSummary.isNotBlank()) {
-                        act.copy(aiCallSummary = savedSummary)
+                    val savedAudio = if (settings.matchCallRecordings) prevCallAudioUris[act.id].orEmpty() else ""
+                    val mergedAudio = act.audioUri.ifBlank { savedAudio }
+                    val mergedDetail = if (act.type == ActivityType.CALL && mergedAudio.isNotBlank() && !act.detail.contains("녹음 있음")) {
+                        "${act.detail} · 녹음 있음"
                     } else {
-                        act
+                        act.detail
                     }
+                    act.copy(
+                        detail = mergedDetail,
+                        audioUri = mergedAudio,
+                        aiCallSummary = act.aiCallSummary.ifBlank { savedSummary },
+                    )
                 }
                 .sortedBy { it.timestampMs }
             val mergedActivities = deduplicatePaymentActivities(rawMergedActivities)
@@ -482,97 +498,396 @@ class PhoneDataCollector(
         }.getOrNull()
     }
 
-    private data class AudioRecordingInfo(
-        val uri: String,
-        val displayName: String,
-        val folderName: String,
-        val dateModifiedMs: Long,
-        val durationMs: Long,
+    private data class RawCallLogRow(
+        val activityId: String,
+        val dateKey: String,
+        val dateMs: Long,
+        val durationSec: Long,
+        val personName: String,
+        val rawNumber: String,
+        val typeLabel: String,
     )
 
+    /**
+     * 기기 내 통화 녹음 파일을 다중 경로(MediaStore.Audio, MediaStore.Files, Recordings/ixio,
+     * Recordings/TPhoneCallRecords, Call 및 선택적 SAF 폴더)에서 통합 조회한다.
+     * 파일 이동·백업 복원으로 수정 시각(DATE_MODIFIED)이 바뀌었더라도 파일명 속 타임스탬프로 과거 통화와 매칭한다.
+     */
     private fun queryCallRecordings(
         startMs: Long,
         endMs: Long,
+        settings: DaylogSettings,
     ): List<AudioRecordingInfo> {
         val list = mutableListOf<AudioRecordingInfo>()
-        val projection = arrayOf(
-            MediaStore.Audio.Media._ID,
-            MediaStore.Audio.Media.DISPLAY_NAME,
-            MediaStore.Audio.Media.BUCKET_DISPLAY_NAME,
-            MediaStore.Audio.Media.DATE_MODIFIED,
-            MediaStore.Audio.Media.DURATION,
-        )
-        val startSec = (startMs / 1000L) - 3600L
-        val endSec = (endMs / 1000L) + 3600L
-        val selection = "${MediaStore.Audio.Media.DATE_MODIFIED} BETWEEN ? AND ?"
-        val args = arrayOf(startSec.toString(), endSec.toString())
+        val seenPaths = mutableSetOf<String>()
+        val seenNameSignatures = mutableSetOf<String>()
+
+        if (hasAudioPermission()) {
+            queryMediaStoreAudioRecordings(startMs, endMs, seenPaths, seenNameSignatures, list)
+            queryMediaStoreFileRecordings(startMs, endMs, seenPaths, seenNameSignatures, list)
+            scanStandardRecordingDirectories(startMs, endMs, seenPaths, seenNameSignatures, list)
+        }
+        if (settings.customRecordingTreeUri.isNotBlank()) {
+            scanCustomSafRecordingTree(
+                treeUriStr = settings.customRecordingTreeUri,
+                startMs = startMs,
+                endMs = endMs,
+                seenNameSignatures = seenNameSignatures,
+                out = list,
+            )
+        }
+        return list
+    }
+
+    private fun queryMediaStoreAudioRecordings(
+        startMs: Long,
+        endMs: Long,
+        seenPaths: MutableSet<String>,
+        seenNameSignatures: MutableSet<String>,
+        out: MutableList<AudioRecordingInfo>,
+    ) {
+        val projection = buildList {
+            add(MediaStore.Audio.Media._ID)
+            add(MediaStore.Audio.Media.DISPLAY_NAME)
+            add(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
+            add(MediaStore.MediaColumns.DATA)
+            add(MediaStore.Audio.Media.DATE_MODIFIED)
+            add(MediaStore.Audio.Media.DATE_ADDED)
+            add(MediaStore.Audio.Media.DURATION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.MediaColumns.RELATIVE_PATH)
+            }
+        }.toTypedArray()
 
         runCatching {
             context.contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                 projection,
-                selection,
-                args,
-                "${MediaStore.Audio.Media.DATE_MODIFIED} ASC",
+                null,
+                null,
+                "${MediaStore.Audio.Media.DATE_MODIFIED} DESC",
             )?.use { cursor ->
                 val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                 val nameIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
                 val bucketIdx = cursor.getColumnIndex(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
+                val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
                 val modIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+                val addIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
                 val durIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+                val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                } else {
+                    -1
+                }
 
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idIdx)
                     val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
-                    val folder = if (bucketIdx >= 0) cursor.getString(bucketIdx).orEmpty() else ""
-                    val modMs = (if (modIdx >= 0) cursor.getLong(modIdx) else 0L) * 1000L
-                    val durMs = if (durIdx >= 0) cursor.getLong(durIdx) else 0L
+                    if (name.isBlank()) continue
+                    val bucket = if (bucketIdx >= 0) cursor.getString(bucketIdx).orEmpty() else ""
+                    val dataPath = if (dataIdx >= 0) cursor.getString(dataIdx).orEmpty() else ""
+                    val relPath = if (relIdx >= 0) cursor.getString(relIdx).orEmpty() else ""
+                    val folderPath = buildFolderContext(relPath, bucket, dataPath)
 
-                    val combined = "${folder.lowercase()} ${name.lowercase()}"
-                    val isLikelyCallRecording = listOf("call", "통화", "녹음", "record", "voice").any {
-                        combined.contains(it)
-                    }
-                    if (!isLikelyCallRecording) continue
-
-                    val uri = ContentUris.withAppendedId(
-                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                        id,
-                    ).toString()
-
-                    list.add(
-                        AudioRecordingInfo(
-                            uri = uri,
-                            displayName = name,
-                            folderName = folder,
-                            dateModifiedMs = modMs,
-                            durationMs = durMs,
-                        )
+                    val priority = classifyRecordingSource(
+                        folderPath = folderPath,
+                        displayName = name,
+                        requireAudioExtension = false,
                     )
+                    if (priority <= 0) continue
+
+                    val modMs = (if (modIdx >= 0) cursor.getLong(modIdx) else 0L) * 1000L
+                    val addMs = (if (addIdx >= 0) cursor.getLong(addIdx) else 0L) * 1000L
+                    val durMs = if (durIdx >= 0) cursor.getLong(durIdx) else 0L
+                    val parsedTs = parseRecordingTimestampMs(name)
+
+                    val rec = AudioRecordingInfo(
+                        uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString(),
+                        displayName = name,
+                        folderPath = folderPath,
+                        dateModifiedMs = modMs,
+                        dateAddedMs = addMs,
+                        durationMs = durMs,
+                        parsedNameTimestampMs = parsedTs,
+                        sourcePriority = priority,
+                    )
+                    if (!isRecordingInTimeWindow(rec, startMs, endMs)) continue
+
+                    if (dataPath.isNotBlank()) {
+                        seenPaths.add(normalizeFilePathKey(dataPath))
+                    }
+                    seenNameSignatures.add(buildNameSignature(name, parsedTs ?: modMs))
+                    out.add(rec)
                 }
             }
         }
-        return list
     }
 
-    private fun matchRecordingForCall(
-        callStartMs: Long,
-        durationSec: Long,
-        personName: String,
-        rawNumber: String,
-        recordings: List<AudioRecordingInfo>,
-    ): String {
-        if (recordings.isEmpty() || durationSec <= 0L) return ""
-        val callEndMs = callStartMs + durationSec * 1000L
-        val numberTail = rawNumber.filter { it.isDigit() }.takeLast(4)
+    /**
+     * 일부 기기/앱(ixio, TPhoneCallRecords 등)의 .amr, .3gp, .m4a 파일이 MediaStore.Audio 대신
+     * MediaStore.Files에만 등록된 경우를 보완한다.
+     */
+    private fun queryMediaStoreFileRecordings(
+        startMs: Long,
+        endMs: Long,
+        seenPaths: MutableSet<String>,
+        seenNameSignatures: MutableSet<String>,
+        out: MutableList<AudioRecordingInfo>,
+    ) {
+        val filesUri = MediaStore.Files.getContentUri("external")
+        val projection = buildList {
+            add(MediaStore.Files.FileColumns._ID)
+            add(MediaStore.MediaColumns.DISPLAY_NAME)
+            add(MediaStore.MediaColumns.DATA)
+            add(MediaStore.MediaColumns.DATE_MODIFIED)
+            add(MediaStore.MediaColumns.DATE_ADDED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                add(MediaStore.MediaColumns.RELATIVE_PATH)
+                add(MediaStore.MediaColumns.DURATION)
+            }
+        }.toTypedArray()
 
-        val matched = recordings.firstOrNull { rec ->
-            val timeNearEnd = kotlin.math.abs(rec.dateModifiedMs - callEndMs) <= 180_000L
-            val timeNearStart = kotlin.math.abs(rec.dateModifiedMs - callStartMs) <= 180_000L
-            val nameMatches = personName.isNotBlank() && rec.displayName.contains(personName, ignoreCase = true)
-            val tailMatches = numberTail.length == 4 && rec.displayName.contains(numberTail)
-            (timeNearEnd || timeNearStart) || ((nameMatches || tailMatches) && kotlin.math.abs(rec.dateModifiedMs - callEndMs) <= 600_000L)
+        val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            "LOWER(${MediaStore.MediaColumns.RELATIVE_PATH}) LIKE ? OR " +
+                "LOWER(${MediaStore.MediaColumns.RELATIVE_PATH}) LIKE ? OR " +
+                "LOWER(${MediaStore.MediaColumns.RELATIVE_PATH}) LIKE ? OR " +
+                "LOWER(${MediaStore.MediaColumns.DATA}) LIKE ? OR " +
+                "LOWER(${MediaStore.MediaColumns.DATA}) LIKE ?"
+        } else {
+            "LOWER(${MediaStore.MediaColumns.DATA}) LIKE ? OR " +
+                "LOWER(${MediaStore.MediaColumns.DATA}) LIKE ? OR " +
+                "LOWER(${MediaStore.MediaColumns.DATA}) LIKE ?"
         }
-        return matched?.uri.orEmpty()
+        val args = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            arrayOf("%ixio%", "%tphone%", "%recordings%", "%/ixio/%", "%tphonecallrecords%")
+        } else {
+            arrayOf("%/ixio/%", "%tphone%", "%/recordings/%")
+        }
+
+        runCatching {
+            context.contentResolver.query(
+                filesUri,
+                projection,
+                selection,
+                args,
+                "${MediaStore.MediaColumns.DATE_MODIFIED} DESC",
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+                val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val bucketIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                } else {
+                    -1
+                }
+                val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                val modIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val addIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+                val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                } else {
+                    -1
+                }
+                val durIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.DURATION)
+                } else {
+                    -1
+                }
+
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idIdx)
+                    val dataPath = if (dataIdx >= 0) cursor.getString(dataIdx).orEmpty() else ""
+                    val rawName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                    val name = rawName.ifBlank { dataPath.substringAfterLast('/') }
+                    if (name.isBlank()) continue
+                    if (dataPath.isNotBlank() && normalizeFilePathKey(dataPath) in seenPaths) continue
+
+                    val bucket = if (bucketIdx >= 0) cursor.getString(bucketIdx).orEmpty() else ""
+                    val relPath = if (relIdx >= 0) cursor.getString(relIdx).orEmpty() else ""
+                    val folderPath = buildFolderContext(relPath, bucket, dataPath)
+
+                    val priority = classifyRecordingSource(
+                        folderPath = folderPath,
+                        displayName = name,
+                        requireAudioExtension = true,
+                    )
+                    if (priority <= 0) continue
+
+                    val modMs = (if (modIdx >= 0) cursor.getLong(modIdx) else 0L) * 1000L
+                    val addMs = (if (addIdx >= 0) cursor.getLong(addIdx) else 0L) * 1000L
+                    val durMs = if (durIdx >= 0) cursor.getLong(durIdx) else 0L
+                    val parsedTs = parseRecordingTimestampMs(name)
+                    val sig = buildNameSignature(name, parsedTs ?: modMs)
+                    if (sig in seenNameSignatures) continue
+
+                    val rec = AudioRecordingInfo(
+                        uri = ContentUris.withAppendedId(filesUri, id).toString(),
+                        displayName = name,
+                        folderPath = folderPath,
+                        dateModifiedMs = modMs,
+                        dateAddedMs = addMs,
+                        durationMs = durMs,
+                        parsedNameTimestampMs = parsedTs,
+                        sourcePriority = priority,
+                    )
+                    if (!isRecordingInTimeWindow(rec, startMs, endMs)) continue
+
+                    if (dataPath.isNotBlank()) {
+                        seenPaths.add(normalizeFilePathKey(dataPath))
+                    }
+                    seenNameSignatures.add(sig)
+                    out.add(rec)
+                }
+            }
+        }
+    }
+
+    /**
+     * 표준 외부 저장소(Recordings/ixio, Recordings/TPhoneCallRecords, Call 등)를 직접 탐색하여
+     * 미디어 인덱싱이 지연되었거나 누락된 통화 녹음 오디오 파일을 보충한다.
+     */
+    @Suppress("DEPRECATION")
+    private fun scanStandardRecordingDirectories(
+        startMs: Long,
+        endMs: Long,
+        seenPaths: MutableSet<String>,
+        seenNameSignatures: MutableSet<String>,
+        out: MutableList<AudioRecordingInfo>,
+    ) {
+        val extRoot = runCatching { Environment.getExternalStorageDirectory() }.getOrNull() ?: return
+        val candidateDirs = listOf(
+            File(extRoot, "Recordings/ixio"),
+            File(extRoot, "Recordings/TPhoneCallRecords"),
+            File(extRoot, "Recordings/Call"),
+            File(extRoot, "Recordings"),
+            File(extRoot, "TPhoneCallRecords"),
+            File(extRoot, ".TPhoneCallRecords"),
+            File(extRoot, "Music/TPhoneCallRecords"),
+            File(extRoot, "Call"),
+            File(extRoot, "Voice Recorder"),
+        )
+
+        for (baseDir in candidateDirs) {
+            runCatching {
+                if (!baseDir.exists() || !baseDir.isDirectory) return@runCatching
+                baseDir.walkTopDown()
+                    .maxDepth(4)
+                    .filter { it.isFile && it.length() > 0L }
+                    .forEach { file ->
+                        val absPath = file.absolutePath
+                        val normPath = normalizeFilePathKey(absPath)
+                        if (normPath in seenPaths) return@forEach
+
+                        val name = file.name
+                        val cleanAbs = absPath.replace('\\', '/')
+                        val cleanRoot = extRoot.absolutePath.replace('\\', '/')
+                        val parentRel = cleanAbs.removePrefix(cleanRoot).trimStart('/')
+                            .substringBeforeLast('/', "")
+                        val priority = classifyRecordingSource(
+                            folderPath = parentRel.ifBlank { file.parentFile?.name.orEmpty() },
+                            displayName = name,
+                            requireAudioExtension = true,
+                        )
+                        if (priority <= 0) return@forEach
+
+                        val modMs = file.lastModified()
+                        val parsedTs = parseRecordingTimestampMs(name)
+                        val sig = buildNameSignature(name, parsedTs ?: modMs)
+                        if (sig in seenNameSignatures) return@forEach
+
+                        val rec = AudioRecordingInfo(
+                            uri = Uri.fromFile(file).toString(),
+                            displayName = name,
+                            folderPath = parentRel,
+                            dateModifiedMs = modMs,
+                            dateAddedMs = modMs,
+                            durationMs = 0L,
+                            parsedNameTimestampMs = parsedTs,
+                            sourcePriority = priority,
+                        )
+                        if (!isRecordingInTimeWindow(rec, startMs, endMs)) return@forEach
+
+                        seenPaths.add(normPath)
+                        seenNameSignatures.add(sig)
+                        out.add(rec)
+                    }
+            }
+        }
+    }
+
+    /**
+     * 사용자가 설정에서 직접 지정한 SAF 폴더(예: Recordings) 하위의 ixio / TPhoneCallRecords 등을 탐색한다.
+     */
+    private fun scanCustomSafRecordingTree(
+        treeUriStr: String,
+        startMs: Long,
+        endMs: Long,
+        seenNameSignatures: MutableSet<String>,
+        out: MutableList<AudioRecordingInfo>,
+    ) {
+        val treeUri = runCatching { Uri.parse(treeUriStr) }.getOrNull() ?: return
+        val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return
+
+        fun walkSafFolder(docId: String, folderPath: String, depth: Int) {
+            if (depth > 3) return
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+            val proj = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            )
+            runCatching {
+                context.contentResolver.query(childrenUri, proj, null, null, null)?.use { c ->
+                    val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    val modIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    while (c.moveToNext()) {
+                        val childId = if (idIdx >= 0) c.getString(idIdx).orEmpty() else ""
+                        val name = if (nameIdx >= 0) c.getString(nameIdx).orEmpty() else ""
+                        val mime = if (mimeIdx >= 0) c.getString(mimeIdx).orEmpty() else ""
+                        val modMs = if (modIdx >= 0) c.getLong(modIdx) else 0L
+                        if (childId.isBlank() || name.isBlank()) continue
+
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            val subPath = if (folderPath.isBlank()) name else "$folderPath/$name"
+                            walkSafFolder(childId, subPath, depth + 1)
+                        } else {
+                            val isAudio = mime.startsWith("audio/", ignoreCase = true) || isSupportedAudioFileName(name)
+                            if (!isAudio) continue
+                            val effFolder = folderPath.ifBlank { "Recordings" }
+                            val priority = classifyRecordingSource(
+                                folderPath = effFolder,
+                                displayName = name,
+                                requireAudioExtension = false,
+                            ).coerceAtLeast(1)
+                            val parsedTs = parseRecordingTimestampMs(name)
+                            val sig = buildNameSignature(name, parsedTs ?: modMs)
+                            if (sig in seenNameSignatures) continue
+
+                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId).toString()
+                            val rec = AudioRecordingInfo(
+                                uri = docUri,
+                                displayName = name,
+                                folderPath = effFolder,
+                                dateModifiedMs = modMs,
+                                dateAddedMs = modMs,
+                                durationMs = 0L,
+                                parsedNameTimestampMs = parsedTs,
+                                sourcePriority = priority,
+                            )
+                            if (isRecordingInTimeWindow(rec, startMs, endMs)) {
+                                seenNameSignatures.add(sig)
+                                out.add(rec)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        walkSafFolder(rootDocId, "", 0)
     }
 
     private fun queryCallLogs(
@@ -583,6 +898,7 @@ class PhoneDataCollector(
         recordings: List<AudioRecordingInfo>,
     ): Map<String, List<ActivityItem>> {
         val result = mutableMapOf<String, MutableList<ActivityItem>>()
+        val loadedRows = mutableListOf<RawCallLogRow>()
         val projection = arrayOf(
             CallLog.Calls._ID,
             CallLog.Calls.NUMBER,
@@ -630,32 +946,64 @@ class PhoneDataCollector(
                         CallLog.Calls.REJECTED_TYPE -> "거절"
                         else -> "통화"
                     }
-                    val matchedAudioUri = matchRecordingForCall(dateMs, durationSec, personName, number, recordings)
-                    val detail = buildString {
-                        append(typeLabel)
-                        if (durationSec > 0L) {
-                            append(" · ")
-                            append(DateUtils.formatDurationKorean(durationSec))
-                        }
-                        if (matchedAudioUri.isNotBlank()) {
-                            append(" · 녹음 있음")
-                        }
-                    }
-
-                    result.getOrPut(dateKey) { mutableListOf() }.add(
-                        ActivityItem(
-                            id = "call_${callId}_$dateMs",
+                    loadedRows.add(
+                        RawCallLogRow(
+                            activityId = "call_${callId}_$dateMs",
                             dateKey = dateKey,
-                            timestampMs = dateMs,
-                            type = ActivityType.CALL,
-                            title = personName,
-                            detail = detail,
+                            dateMs = dateMs,
                             durationSec = durationSec,
-                            audioUri = matchedAudioUri,
+                            personName = personName,
+                            rawNumber = number,
+                            typeLabel = typeLabel,
                         )
                     )
                 }
             }
+        }
+
+        val matchedMap = if (recordings.isNotEmpty() && loadedRows.isNotEmpty()) {
+            matchCallsToRecordings(
+                calls = loadedRows.map { row ->
+                    CallMatchCandidate(
+                        callKey = row.activityId,
+                        callStartMs = row.dateMs,
+                        durationSec = row.durationSec,
+                        personName = row.personName,
+                        rawNumber = row.rawNumber,
+                    )
+                },
+                recordings = recordings,
+            )
+        } else {
+            emptyMap()
+        }
+
+        for (row in loadedRows) {
+            val matchedRec = matchedMap[row.activityId]
+            val matchedAudioUri = matchedRec?.uri.orEmpty()
+            val detail = buildString {
+                append(row.typeLabel)
+                if (row.durationSec > 0L) {
+                    append(" · ")
+                    append(DateUtils.formatDurationKorean(row.durationSec))
+                }
+                if (matchedRec != null && matchedAudioUri.isNotBlank()) {
+                    append(" · ")
+                    append(resolveRecordingSourceBadge(matchedRec.folderPath, matchedRec.displayName))
+                }
+            }
+            result.getOrPut(row.dateKey) { mutableListOf() }.add(
+                ActivityItem(
+                    id = row.activityId,
+                    dateKey = row.dateKey,
+                    timestampMs = row.dateMs,
+                    type = ActivityType.CALL,
+                    title = row.personName,
+                    detail = detail,
+                    durationSec = row.durationSec,
+                    audioUri = matchedAudioUri,
+                )
+            )
         }
         return result
     }
@@ -1367,6 +1715,342 @@ class PhoneDataCollector(
             val n = displayName.lowercase()
             return listOf("screenshot", "screenshots", "screen_", "capture", "스크린샷", "캡처")
                 .any { f.contains(it) || n.contains(it) }
+        }
+
+        private const val RECORDING_WINDOW_BUFFER_MS = 12 * 3600_000L
+
+        private val SUPPORTED_AUDIO_EXTENSIONS = setOf(
+            "m4a", "amr", "awb", "mp3", "aac", "3gp", "3ga", "3gpp",
+            "wav", "ogg", "oga", "opus", "flac", "qcp", "wma", "mp4", "webm", "caf",
+        )
+
+        private val PRIORITY_RECORDING_KEYWORDS = listOf(
+            "ixio",
+            "ixi-o",
+            "ixi_o",
+            "익시오",
+            "tphonecallrecords",
+            "tphone",
+            "t전화",
+            "에이닷전화",
+            "adotcall",
+        )
+
+        private val GENERAL_RECORDING_FOLDER_KEYWORDS = listOf(
+            "recordings",
+            "call",
+            "통화",
+            "녹음",
+            "voice recorder",
+            "soundrecorder",
+        )
+
+        private val GENERAL_RECORDING_NAME_KEYWORDS = listOf(
+            "call",
+            "통화",
+            "녹음",
+            "record",
+            "voice",
+        )
+
+        private val EXCLUDED_AUDIO_FOLDER_KEYWORDS = listOf(
+            "ringtones",
+            "alarms",
+            "notifications",
+            "podcasts",
+            "audiobooks",
+        )
+
+        private val REGEX_4DIGIT_TS = Regex(
+            "(?<!\\d)(20\\d{2})[-_.\\s년/]?(\\d{2})[-_.\\s월/]?(\\d{2})(?:일)?[-_.\\sT]+(\\d{2})[-_.:시]?(\\d{2})[-_.:분]?(\\d{2})(?:초)?(?!\\d)"
+        )
+        private val REGEX_14DIGIT_COMPACT = Regex(
+            "(?<!\\d)(20\\d{2})(\\d{2})(\\d{2})(\\d{2})(\\d{2})(\\d{2})(?!\\d)"
+        )
+        private val REGEX_2DIGIT_TS = Regex(
+            "(?<!\\d)(\\d{2})[-_.]?(\\d{2})[-_.]?(\\d{2})[-_\\s]+(\\d{2})[-_.:]?(\\d{2})[-_.:]?(\\d{2})(?!\\d)"
+        )
+        private val REGEX_4DIGIT_HM = Regex(
+            "(?<!\\d)(20\\d{2})[-_.\\s]?(\\d{2})[-_.\\s]?(\\d{2})[-_\\sT]+(\\d{2})[-_.:](\\d{2})(?![-_.:]?\\d)"
+        )
+        private val REGEX_KR_PHONE_IN_NAME = Regex(
+            "(?<!\\d)(01[016789][-_.\\s]?\\d{3,4}[-_.\\s]?\\d{4}|0\\d{1,2}[-_.\\s]?\\d{3,4}[-_.\\s]?\\d{4})(?!\\d)"
+        )
+
+        internal data class AudioRecordingInfo(
+            val uri: String,
+            val displayName: String,
+            val folderPath: String,
+            val dateModifiedMs: Long,
+            val dateAddedMs: Long = 0L,
+            val durationMs: Long = 0L,
+            val parsedNameTimestampMs: Long? = null,
+            val sourcePriority: Int = 1,
+        )
+
+        internal data class CallMatchCandidate(
+            val callKey: String,
+            val callStartMs: Long,
+            val durationSec: Long,
+            val personName: String,
+            val rawNumber: String,
+        )
+
+        private fun buildFolderContext(relPath: String, bucket: String, dataPath: String): String {
+            val parentFromData = dataPath.replace('\\', '/').substringBeforeLast('/', "")
+            return listOf(relPath.replace('\\', '/'), parentFromData, bucket)
+                .filter { it.isNotBlank() }
+                .joinToString("/")
+        }
+
+        private fun normalizeFilePathKey(path: String): String =
+            path.replace('\\', '/').trim().lowercase()
+
+        private fun buildNameSignature(displayName: String, approxMs: Long): String =
+            "${displayName.trim().lowercase()}_${approxMs / 2000L}"
+
+        internal fun isSupportedAudioFileName(displayName: String): Boolean {
+            val clean = displayName.trim()
+            if (clean.isEmpty() || clean.startsWith(".")) return false
+            val ext = clean.substringAfterLast('.', "").lowercase()
+            return ext in SUPPORTED_AUDIO_EXTENSIONS
+        }
+
+        /**
+         * 폴더 경로 및 파일명을 기준으로 통화 녹음 소스 우선순위를 반환한다.
+         * - 2: Recordings/ixio, Recordings/TPhoneCallRecords 등 핵심 통화 녹음 앱 폴더 (최우선)
+         * - 1: 일반 Recordings/Call 및 통화 녹음 폴더·파일
+         * - 0: 벨소리/알림음/일반 음악 등 통화 녹음 아님
+         */
+        internal fun classifyRecordingSource(
+            folderPath: String,
+            displayName: String,
+            requireAudioExtension: Boolean = false,
+        ): Int {
+            val cleanName = displayName.trim()
+            if (cleanName.isEmpty() || cleanName.startsWith(".")) return 0
+            if (requireAudioExtension && !isSupportedAudioFileName(cleanName)) return 0
+
+            val f = folderPath.replace('\\', '/').lowercase()
+            val n = cleanName.lowercase()
+            val combined = "$f $n"
+
+            if (EXCLUDED_AUDIO_FOLDER_KEYWORDS.any { f.contains(it) }) return 0
+            if (PRIORITY_RECORDING_KEYWORDS.any { combined.contains(it) }) return 2
+            if (GENERAL_RECORDING_FOLDER_KEYWORDS.any { f.contains(it) }) return 1
+            if (GENERAL_RECORDING_NAME_KEYWORDS.any { n.contains(it) }) return 1
+            return 0
+        }
+
+        internal fun resolveRecordingSourceBadge(folderPath: String, displayName: String): String {
+            val combined = "${folderPath.lowercase()} ${displayName.lowercase()}"
+            return when {
+                listOf("ixio", "ixi-o", "ixi_o", "익시오").any { combined.contains(it) } -> "녹음 있음(ixio)"
+                listOf("tphonecallrecords", "tphone", "t전화", "에이닷", "adotcall").any { combined.contains(it) } -> "녹음 있음(T전화)"
+                else -> "녹음 있음"
+            }
+        }
+
+        internal fun parseRecordingTimestampMs(displayName: String): Long? {
+            val stem = displayName.substringBeforeLast('.')
+            if (stem.isBlank()) return null
+
+            REGEX_4DIGIT_TS.findAll(stem).forEach { m ->
+                val (y, mo, d, h, mi, s) = m.destructured
+                validateCalendarEpochMs(y.toInt(), mo.toInt(), d.toInt(), h.toInt(), mi.toInt(), s.toInt())
+                    ?.let { return it }
+            }
+            REGEX_14DIGIT_COMPACT.findAll(stem).forEach { m ->
+                val (y, mo, d, h, mi, s) = m.destructured
+                validateCalendarEpochMs(y.toInt(), mo.toInt(), d.toInt(), h.toInt(), mi.toInt(), s.toInt())
+                    ?.let { return it }
+            }
+            REGEX_2DIGIT_TS.findAll(stem).forEach { m ->
+                val (yy, mo, d, h, mi, s) = m.destructured
+                val fullYear = 2000 + yy.toInt()
+                validateCalendarEpochMs(fullYear, mo.toInt(), d.toInt(), h.toInt(), mi.toInt(), s.toInt())
+                    ?.let { return it }
+            }
+            REGEX_4DIGIT_HM.findAll(stem).forEach { m ->
+                val (y, mo, d, h, mi) = m.destructured
+                validateCalendarEpochMs(y.toInt(), mo.toInt(), d.toInt(), h.toInt(), mi.toInt(), 0)
+                    ?.let { return it }
+            }
+            return null
+        }
+
+        internal fun stripTimestampFromFileName(displayName: String): String {
+            var stem = displayName.substringBeforeLast('.')
+            stem = REGEX_4DIGIT_TS.replace(stem, " ")
+            stem = REGEX_14DIGIT_COMPACT.replace(stem, " ")
+            stem = REGEX_2DIGIT_TS.replace(stem, " ")
+            stem = REGEX_4DIGIT_HM.replace(stem, " ")
+            return stem
+        }
+
+        private fun validateCalendarEpochMs(
+            year: Int,
+            month: Int,
+            day: Int,
+            hour: Int,
+            minute: Int,
+            second: Int,
+        ): Long? {
+            if (year !in 2015..2036 || month !in 1..12 || day !in 1..31) return null
+            if (hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
+            return runCatching {
+                Calendar.getInstance().apply {
+                    isLenient = false
+                    set(Calendar.YEAR, year)
+                    set(Calendar.MONTH, month - 1)
+                    set(Calendar.DAY_OF_MONTH, day)
+                    set(Calendar.HOUR_OF_DAY, hour)
+                    set(Calendar.MINUTE, minute)
+                    set(Calendar.SECOND, second)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+            }.getOrNull()
+        }
+
+        internal fun isRecordingInTimeWindow(
+            rec: AudioRecordingInfo,
+            startMs: Long,
+            endMs: Long,
+        ): Boolean {
+            val minAllowed = startMs - RECORDING_WINDOW_BUFFER_MS
+            val maxAllowed = endMs + RECORDING_WINDOW_BUFFER_MS
+            return (rec.parsedNameTimestampMs != null && rec.parsedNameTimestampMs in minAllowed..maxAllowed) ||
+                (rec.dateModifiedMs in minAllowed..maxAllowed) ||
+                (rec.dateAddedMs in minAllowed..maxAllowed)
+        }
+
+        private fun normalizePhoneDigits(rawNumber: String): String {
+            val trimmed = rawNumber.trim()
+            if (trimmed.isEmpty()) return ""
+            val digits = trimmed.filter { it.isDigit() }
+            return if (trimmed.startsWith("+82") && digits.startsWith("82") && digits.length >= 10) {
+                "0" + digits.substring(2)
+            } else {
+                digits
+            }
+        }
+
+        internal fun scoreRecordingForCall(
+            call: CallMatchCandidate,
+            rec: AudioRecordingInfo,
+        ): Int {
+            if (call.durationSec <= 0L) return -1
+            val callEndMs = call.callStartMs + call.durationSec * 1000L
+
+            val candidateTimes = buildList {
+                rec.parsedNameTimestampMs?.let { add(it) }
+                if (rec.dateModifiedMs > 0L) add(rec.dateModifiedMs)
+                if (rec.dateAddedMs > 0L) add(rec.dateAddedMs)
+            }
+            if (candidateTimes.isEmpty()) return -1
+
+            fun gapToCallWindow(ts: Long): Long = when {
+                ts < call.callStartMs -> call.callStartMs - ts
+                ts > callEndMs -> ts - callEndMs
+                else -> 0L
+            }
+
+            // 파일명에 유효한 통화 일시가 있으면 백업 복원 등으로 달라진 수정 시각보다 파일명 시각을 우선 신뢰
+            val bestGapMs = if (rec.parsedNameTimestampMs != null) {
+                val nameGap = gapToCallWindow(rec.parsedNameTimestampMs)
+                val modGap = if (rec.dateModifiedMs > 0L) gapToCallWindow(rec.dateModifiedMs) else Long.MAX_VALUE
+                minOf(nameGap, modGap)
+            } else {
+                candidateTimes.minOf { gapToCallWindow(it) }
+            }
+
+            val cleanStem = stripTimestampFromFileName(rec.displayName)
+            val stemDigits = cleanStem.filter { it.isDigit() }
+            val callDigits = normalizePhoneDigits(call.rawNumber)
+            val numberTail = callDigits.takeLast(4)
+
+            // 파일명에 다른 전화번호가 명시되어 있으면 인접 시간대 다른 통화와의 오매칭 방지
+            if (callDigits.length >= 8) {
+                val phonesInName = REGEX_KR_PHONE_IN_NAME.findAll(cleanStem)
+                    .map { normalizePhoneDigits(it.value) }
+                    .filter { it.length >= 8 }
+                    .toList()
+                if (phonesInName.isNotEmpty() && phonesInName.none { it == callDigits || it.takeLast(8) == callDigits.takeLast(8) }) {
+                    return -1
+                }
+            }
+
+            val fullPhoneMatch = callDigits.length >= 8 && stemDigits.contains(callDigits)
+            val tailPhoneMatch = !fullPhoneMatch && numberTail.length == 4 && cleanStem.contains(numberTail)
+
+            val cleanPerson = call.personName.trim()
+            val isRealPersonName = cleanPerson.length >= 2 &&
+                cleanPerson != "알 수 없음" &&
+                cleanPerson.any { !it.isDigit() && it != '-' && it != '+' && it != ' ' }
+            val normPerson = cleanPerson.replace(" ", "").lowercase()
+            val normStem = cleanStem.replace(" ", "").replace("_", "").lowercase()
+            val nameMatch = isRealPersonName && normPerson.isNotBlank() && normStem.contains(normPerson)
+
+            val hasIdentityMatch = fullPhoneMatch || tailPhoneMatch || nameMatch
+            val maxAllowedGapMs = if (hasIdentityMatch) 15 * 60_000L else 180_000L
+            if (bestGapMs > maxAllowedGapMs) return -1
+
+            if (!hasIdentityMatch && rec.durationMs > 0L) {
+                val durDiffMs = kotlin.math.abs(rec.durationMs - call.durationSec * 1000L)
+                val maxDurDiffMs = maxOf(90_000L, call.durationSec * 1000L)
+                if (durDiffMs > maxDurDiffMs) return -1
+            }
+
+            var score = 200
+            score += (((maxAllowedGapMs - bestGapMs) * 300L) / maxAllowedGapMs).toInt()
+            if (rec.parsedNameTimestampMs != null && gapToCallWindow(rec.parsedNameTimestampMs) <= 180_000L) {
+                score += 60
+            }
+            if (fullPhoneMatch) score += 500 else if (tailPhoneMatch) score += 280
+            if (nameMatch) score += 350
+            if (rec.sourcePriority >= 2) score += 80
+            if (rec.durationMs > 0L) {
+                val secDiff = kotlin.math.abs((rec.durationMs / 1000L) - call.durationSec)
+                if (secDiff <= 15L) score += 60 else if (secDiff <= 45L) score += 30
+            }
+            return score
+        }
+
+        /**
+         * 통화 목록과 녹음 파일 후보들을 매칭 점수 내림차순으로 1:1 최적 배정한다.
+         */
+        internal fun matchCallsToRecordings(
+            calls: List<CallMatchCandidate>,
+            recordings: List<AudioRecordingInfo>,
+        ): Map<String, AudioRecordingInfo> {
+            if (calls.isEmpty() || recordings.isEmpty()) return emptyMap()
+            data class ScoredPair(
+                val callKey: String,
+                val recording: AudioRecordingInfo,
+                val score: Int,
+            )
+
+            val pairs = mutableListOf<ScoredPair>()
+            for (call in calls) {
+                if (call.durationSec <= 0L) continue
+                for (rec in recordings) {
+                    val s = scoreRecordingForCall(call, rec)
+                    if (s > 0) {
+                        pairs.add(ScoredPair(call.callKey, rec, s))
+                    }
+                }
+            }
+            if (pairs.isEmpty()) return emptyMap()
+
+            pairs.sortByDescending { it.score }
+            val assignedCalls = mutableMapOf<String, AudioRecordingInfo>()
+            val usedUris = mutableSetOf<String>()
+            for (pair in pairs) {
+                if (pair.callKey in assignedCalls) continue
+                if (!usedUris.add(pair.recording.uri)) continue
+                assignedCalls[pair.callKey] = pair.recording
+            }
+            return assignedCalls
         }
     }
 }

@@ -7,6 +7,8 @@ import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -150,6 +152,23 @@ fun AppRoot(
     var autoScannedDates by remember { mutableStateOf(setOf<String>()) }
     val hasGeminiKey = settings.geminiApiKey.isNotBlank()
 
+    val recordingFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            App.settings.update { it.copy(customRecordingTreeUri = treeUri.toString()) }
+            scope.launch {
+                snackbarHostState.showSnackbar("통화 녹음 폴더를 연결했습니다. 새로고침 시 하위 ixio · TPhoneCallRecords 등을 함께 탐색합니다.")
+            }
+        }
+    }
+
     fun scanDate(dateKey: String, showToast: Boolean = false) {
         if (!permissionStatus.anyDataGranted && !permissionStatus.snsNotificationEnabled) {
             if (showToast) {
@@ -186,13 +205,16 @@ fun AppRoot(
                     )
                 }
 
-                // Gemini API 키가 있으면 미분류 장소 상호 및 미요약 통화 녹음을 백그라운드로 자동 보강
+                // Gemini API 키가 있으면 미분류 장소 상호, 미요약 통화 녹음, 일일 AI 브리핑을 백그라운드로 자동 보강
                 if (hasGeminiKey) {
                     val missingPoiVisits = updated.places.filter { it.nearbyPoi.isBlank() }.take(4)
                     val hasPendingCalls = updated.activities.any {
                         it.type == ActivityType.CALL && it.audioUri.isNotBlank() && it.aiCallSummary.isBlank()
                     }
-                    if (missingPoiVisits.isNotEmpty() || hasPendingCalls) {
+                    val needsDaySummary = settings.autoScanAiSummary &&
+                        updated.hasAnyData &&
+                        updated.aiSummary.isBlank()
+                    if (missingPoiVisits.isNotEmpty() || hasPendingCalls || needsDaySummary) {
                         scope.launch {
                             for (visit in missingPoiVisits) {
                                 val res = App.gemini.inferPlaceCategoryAndPoi(
@@ -204,14 +226,36 @@ fun AppRoot(
                                     App.daylogs.updatePlaceClassification(dateKey, visit.id, res.first, res.second)
                                 }
                             }
+                            var newCallSummaries = 0
                             if (hasPendingCalls) {
-                                App.gemini.summarizePendingCalls(
+                                newCallSummaries = App.gemini.summarizePendingCalls(
                                     context = context,
                                     records = listOf(updated),
                                     apiKey = settings.geminiApiKey,
-                                    maxCalls = 8,
+                                    maxCalls = 12,
                                 ) { dKey, actId, summary ->
                                     App.daylogs.updateCallAiSummary(dKey, actId, summary)
+                                }
+                            }
+                            val latestRec = App.daylogs.getRecord(dateKey) ?: updated
+                            if (settings.autoScanAiSummary && latestRec.hasAnyData && (latestRec.aiSummary.isBlank() || newCallSummaries > 0)) {
+                                val daySummary = App.gemini.summarizeDayFacts(latestRec, settings.geminiApiKey)
+                                if (!daySummary.isNullOrBlank()) {
+                                    App.daylogs.updateAiSummary(dateKey, daySummary)
+                                }
+                            }
+                            if (newCallSummaries > 0) {
+                                val refreshed = App.daylogs.getRecord(dateKey)
+                                if (refreshed != null) {
+                                    App.scanHistory.recordScanResults(
+                                        listOf(
+                                            ScheduledScanPlanner.toDateScanLog(
+                                                record = refreshed,
+                                                scannedAtMs = System.currentTimeMillis(),
+                                                isScheduled = false,
+                                            )
+                                        )
+                                    )
                                 }
                             }
                         }
@@ -261,24 +305,55 @@ fun AppRoot(
                 val paymentCount = nonEmpty.sumOf { rec ->
                     rec.activities.count { it.type == ActivityType.PAYMENT }
                 }
+                val callCount = nonEmpty.sumOf { rec ->
+                    rec.activities.count { it.type == ActivityType.CALL }
+                }
                 val fromLabel = keys.last()
                 val toLabel = keys.first()
                 snackbarHostState.showSnackbar(
-                    "$fromLabel ~ $toLabel (${keys.size}일 중 ${nonEmpty.size}일 수집 · 결제 ${paymentCount}건)"
+                    "$fromLabel ~ $toLabel (${keys.size}일 중 ${nonEmpty.size}일 수집 · 통화 ${callCount}건 · 결제 ${paymentCount}건)"
                 )
 
-                if (hasGeminiKey && nonEmpty.isNotEmpty()) {
+                if (hasGeminiKey && settings.autoScanAiSummary && nonEmpty.isNotEmpty()) {
                     scope.launch {
+                        val callsUpdatedDates = mutableSetOf<String>()
                         val callCountDone = App.gemini.summarizePendingCalls(
                             context = context,
                             records = nonEmpty,
                             apiKey = settings.geminiApiKey,
-                            maxCalls = 25,
+                            maxCalls = 50,
                         ) { dKey, actId, summary ->
                             App.daylogs.updateCallAiSummary(dKey, actId, summary)
+                            callsUpdatedDates.add(dKey)
+                        }
+                        val latestRecords = nonEmpty.map { rec ->
+                            App.daylogs.getRecord(rec.dateKey) ?: rec
+                        }
+                        val dayCountDone = App.gemini.summarizePendingDays(
+                            records = latestRecords,
+                            apiKey = settings.geminiApiKey,
+                            forceRefreshDateKeys = callsUpdatedDates,
+                            maxDays = 40,
+                        ) { dKey, daySummary ->
+                            App.daylogs.updateAiSummary(dKey, daySummary)
                         }
                         if (callCountDone > 0) {
-                            snackbarHostState.showSnackbar("과거 통화 녹음 ${callCountDone}건 AI 요약을 완료했습니다.")
+                            val updatedLogs = nonEmpty.map { rec ->
+                                val latest = App.daylogs.getRecord(rec.dateKey) ?: rec
+                                ScheduledScanPlanner.toDateScanLog(
+                                    record = latest,
+                                    scannedAtMs = System.currentTimeMillis(),
+                                    isScheduled = false,
+                                )
+                            }
+                            App.scanHistory.recordScanResults(updatedLogs)
+                        }
+                        if (callCountDone > 0 || dayCountDone > 0) {
+                            val summaryParts = buildList {
+                                if (callCountDone > 0) add("통화 녹음 요약 ${callCountDone}건")
+                                if (dayCountDone > 0) add("일일 AI 브리핑 ${dayCountDone}일")
+                            }.joinToString(" · ")
+                            snackbarHostState.showSnackbar("$summaryParts 완료했습니다.")
                         }
                     }
                 }
@@ -475,12 +550,13 @@ fun AppRoot(
                     audioUri = item.audioUri,
                     callerTitle = item.title,
                     apiKey = settings.geminiApiKey,
+                    callDetail = item.detail,
                 )
                 if (summary != null) {
                     App.daylogs.updateCallAiSummary(item.dateKey, item.id, summary)
                     snackbarHostState.showSnackbar("${item.title} 통화 녹음을 요약했습니다.")
                 } else {
-                    snackbarHostState.showSnackbar("통화 녹음 요약에 실패했습니다. 파일 크기(14MB 이하)나 API 키를 확인해 주세요.")
+                    snackbarHostState.showSnackbar("통화 녹음 요약에 실패했습니다. 파일 크기(18MB 이하)나 API 키를 확인해 주세요.")
                 }
             } finally {
                 isAiBusy = false
@@ -862,6 +938,11 @@ fun AppRoot(
                     scope.launch { snackbarHostState.showSnackbar("'${newName}'(반경 ${newRadius}m)로 수정했습니다.") }
                 },
                 onDeleteAlias = { aliasId -> App.locationVisits.deleteAlias(aliasId) },
+                onPickRecordingFolder = { recordingFolderLauncher.launch(null) },
+                onClearRecordingFolder = {
+                    App.settings.update { it.copy(customRecordingTreeUri = "") }
+                    scope.launch { snackbarHostState.showSnackbar("직접 연결한 녹음 폴더 설정을 해제했습니다. (기본 자동 탐색 유지)") }
+                },
                 onBatchScanRange = { startKey, endKey -> batchScanDateRange(startKey, endKey) },
             onRunScheduledScanNow = {
                 ScheduledScanScheduler.enqueueBackgroundScan(context)

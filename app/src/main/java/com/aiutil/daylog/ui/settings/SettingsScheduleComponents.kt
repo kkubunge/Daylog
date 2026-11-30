@@ -280,6 +280,31 @@ fun ScheduledAutoScanCard(
                 )
             }
 
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("불러올 때 AI 요약 자동 생성", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = if (settings.geminiApiKey.isNotBlank()) {
+                            "통화 녹음(Recordings/ixio · TPhoneCallRecords) 및 일일 브리핑 함께 요약"
+                        } else {
+                            "Gemini AI 설정에 API 키를 입력하면 통화·일일 요약이 함께 실행됩니다"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = settings.autoScanAiSummary,
+                    onCheckedChange = { autoAi ->
+                        onUpdateSettings { it.copy(autoScanAiSummary = autoAi) }
+                    },
+                )
+            }
+
             // 다음 예약 구간 안내
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -670,8 +695,13 @@ fun ScanStatusCalendarCard(
                                 color = ScanFailedRed,
                             )
                         } else {
+                            val callStat = if (selectedLog.summarizedCallCount > 0) {
+                                "통화 ${selectedLog.callCount}(요약 ${selectedLog.summarizedCallCount})"
+                            } else {
+                                "통화 ${selectedLog.callCount}"
+                            }
                             Text(
-                                text = "장소 ${selectedLog.placeCount} · 사진 ${selectedLog.photoCount} · 결제 ${selectedLog.paymentCount} · 전체 활동 ${selectedLog.activityCount}",
+                                text = "장소 ${selectedLog.placeCount} · 사진 ${selectedLog.photoCount} · $callStat · 결제 ${selectedLog.paymentCount} · 활동 ${selectedLog.activityCount}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

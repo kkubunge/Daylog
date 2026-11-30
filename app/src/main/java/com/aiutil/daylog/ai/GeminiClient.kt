@@ -29,6 +29,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -38,9 +39,9 @@ import java.util.concurrent.TimeUnit
 class GeminiClient {
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(75, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -249,31 +250,30 @@ class GeminiClient {
 
     /**
      * 매칭된 통화 녹음 오디오 파일을 Gemini로 듣고 핵심 용건과 약속을 2~3줄로 요약한다.
+     * Recordings/ixio, TPhoneCallRecords 등 다양한 오디오 포맷(m4a, amr, 3gp, mp3, aac, wav, ogg, flac)을 지원한다.
      */
     suspend fun summarizeCallRecording(
         context: Context,
         audioUri: String,
         callerTitle: String,
         apiKey: String,
+        callDetail: String = "",
     ): String? = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty() || audioUri.isBlank()) return@withContext null
 
         val uri = Uri.parse(audioUri)
-        val mimeType = context.contentResolver.getType(uri) ?: "audio/mp4"
-        val audioBytes = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                val bytes = stream.readBytes()
-                if (bytes.isEmpty() || bytes.size > 14 * 1024 * 1024) null else bytes
-            }
-        }.getOrNull() ?: return@withContext null
+        val audioBytes = readAudioRecordingBytes(context, uri) ?: return@withContext null
+        val rawMime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        val mimeType = resolveGeminiAudioMimeType(rawMime, audioUri, audioBytes)
 
         val base64 = Base64.encodeToString(audioBytes, Base64.NO_WRAP)
+        val metaHint = if (callDetail.isNotBlank()) " ($callDetail)" else ""
         val prompt = """
-            아래는 '$callerTitle'님과의 통화 녹음 파일이야.
+            아래는 '$callerTitle'님과의 통화 녹음 파일이야$metaHint.
             통화 내용을 듣고 핵심 내용을 한국어 2~3줄 개조식(• 기호)으로 간단하게 정리해줘.
             - 주된 용건/주제
-            - 합의된 일정, 장소, 금액, 할 일이 있다면 꼭 포함
+            - 합의된 일정, 장소, 금액, 요청/할 일이 있다면 꼭 포함
             - 녹음이 불명확하거나 무음이면 확인 가능한 부분만 짧게 적어줘.
         """.trimIndent()
 
@@ -298,6 +298,30 @@ class GeminiClient {
         }.toString()
 
         callGeminiGenerateContent(bodyJson, cleanKey)?.trim()?.take(320)?.takeIf { it.isNotBlank() }
+    }
+
+    private fun readAudioRecordingBytes(context: Context, uri: Uri): ByteArray? {
+        val maxBytes = 18 * 1024 * 1024
+        val fromResolver = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val bytes = stream.readBytes()
+                if (bytes.isEmpty() || bytes.size > maxBytes) null else bytes
+            }
+        }.getOrNull()
+        if (fromResolver != null) return fromResolver
+
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val path = uri.path ?: return null
+            return runCatching {
+                val f = File(path)
+                if (!f.exists() || !f.isFile || f.length() <= 0L || f.length() > maxBytes) {
+                    null
+                } else {
+                    f.readBytes()
+                }
+            }.getOrNull()
+        }
+        return null
     }
 
     /**
@@ -331,9 +355,43 @@ class GeminiClient {
                 audioUri = call.audioUri,
                 callerTitle = call.title,
                 apiKey = cleanKey,
+                callDetail = call.detail,
             )
             if (!summary.isNullOrBlank()) {
                 onSummarized(dateKey, call.id, summary)
+                done++
+            }
+        }
+        done
+    }
+
+    /**
+     * 수집된 날짜 기록 중 아직 일일 AI 브리핑(aiSummary)이 없거나
+     * 통화 녹음 AI 요약이 새로 추가되어 갱신이 필요한 날짜들의 브리핑을 순차 생성한다.
+     * @return 새로 요약(또는 갱신)이 완료된 일수
+     */
+    suspend fun summarizePendingDays(
+        records: List<DayRecord>,
+        apiKey: String,
+        forceRefreshDateKeys: Set<String> = emptySet(),
+        maxDays: Int = 30,
+        onDaySummarized: suspend (dateKey: String, summary: String) -> Unit,
+    ): Int = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty() || maxDays <= 0) return@withContext 0
+
+        val targets = records
+            .filter { rec ->
+                rec.hasAnyData && (rec.aiSummary.isBlank() || rec.dateKey in forceRefreshDateKeys)
+            }
+            .sortedByDescending { it.dateKey }
+            .take(maxDays)
+
+        var done = 0
+        for (rec in targets) {
+            val summary = summarizeDayFacts(rec, cleanKey)
+            if (!summary.isNullOrBlank()) {
+                onDaySummarized(rec.dateKey, summary)
                 done++
             }
         }
@@ -538,4 +596,62 @@ internal fun parsePlaceClassificationResponse(rawText: String): Pair<PlaceCatego
         val cat = PlaceCategory.entries.firstOrNull { it.name == catCode } ?: PlaceCategory.GENERAL
         cat to poi
     }.getOrNull()
+}
+
+/**
+ * 기기 ContentResolver가 비표준 MIME(audio/x-m4a, audio/mp4a-latm, application/octet-stream 등)을
+ * 반환하더라도 파일 헤더 매직 바이트와 확장자를 검사해 Gemini API가 지원하는 표준 오디오 MIME으로 정규화한다.
+ */
+internal fun resolveGeminiAudioMimeType(
+    rawMime: String?,
+    uriOrName: String,
+    headerBytes: ByteArray = ByteArray(0),
+): String {
+    if (headerBytes.size >= 12) {
+        val ascii0to4 = String(headerBytes, 0, 4, Charsets.ISO_8859_1)
+        val ascii4to8 = String(headerBytes, 4, 4, Charsets.ISO_8859_1)
+        val ascii8to12 = String(headerBytes, 8, 4, Charsets.ISO_8859_1)
+        when {
+            ascii0to4 == "#!AM" -> return "audio/amr"
+            ascii4to8 == "ftyp" -> {
+                return if (ascii8to12.startsWith("3gp", ignoreCase = true)) "audio/3gpp" else "audio/mp4"
+            }
+            ascii0to4 == "RIFF" && ascii8to12 == "WAVE" -> return "audio/wav"
+            ascii0to4 == "OggS" -> return "audio/ogg"
+            ascii0to4 == "fLaC" -> return "audio/flac"
+            ascii0to4.startsWith("ID3") -> return "audio/mpeg"
+            (headerBytes[0].toInt() and 0xFF) == 0xFF && ((headerBytes[1].toInt() and 0xE0) == 0xE0) -> {
+                // ADTS AAC 또는 MP3 프레임 헤더 구분 (layer bits == 00 이면 ADTS AAC)
+                val layerBits = (headerBytes[1].toInt() shr 1) and 0x03
+                return if (layerBits == 0) "audio/aac" else "audio/mpeg"
+            }
+        }
+    }
+
+    val lowerRef = uriOrName.substringBefore('?').lowercase()
+    val ext = lowerRef.substringAfterLast('.', "")
+    when (ext) {
+        "m4a", "mp4" -> return "audio/mp4"
+        "amr", "awb" -> return "audio/amr"
+        "3gp", "3ga", "3gpp" -> return "audio/3gpp"
+        "mp3" -> return "audio/mpeg"
+        "aac" -> return "audio/aac"
+        "wav" -> return "audio/wav"
+        "ogg", "oga", "opus" -> return "audio/ogg"
+        "flac" -> return "audio/flac"
+    }
+
+    val cleanMime = rawMime?.trim()?.lowercase().orEmpty()
+    return when {
+        cleanMime in setOf("audio/x-m4a", "audio/m4a", "audio/mp4a-latm", "audio/mp4", "video/mp4") -> "audio/mp4"
+        cleanMime in setOf("audio/amr", "audio/amr-wb") -> "audio/amr"
+        cleanMime in setOf("audio/3gpp", "audio/3gp", "audio/3ga", "video/3gpp") -> "audio/3gpp"
+        cleanMime in setOf("audio/mpeg", "audio/mp3", "audio/x-mp3") -> "audio/mpeg"
+        cleanMime in setOf("audio/aac", "audio/x-aac", "audio/aacp") -> "audio/aac"
+        cleanMime in setOf("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave") -> "audio/wav"
+        cleanMime in setOf("audio/ogg", "audio/opus", "application/ogg") -> "audio/ogg"
+        cleanMime in setOf("audio/flac", "audio/x-flac") -> "audio/flac"
+        cleanMime.startsWith("audio/") -> cleanMime
+        else -> "audio/mp4"
+    }
 }

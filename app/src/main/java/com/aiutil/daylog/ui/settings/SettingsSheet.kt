@@ -150,6 +150,8 @@ fun SettingsSheet(
     onCheckInNow: () -> Unit = {},
     onUpdateAlias: (aliasId: String, name: String, radiusMeters: Int) -> Unit = { _, _, _ -> },
     onDeleteAlias: (aliasId: String) -> Unit = {},
+    onPickRecordingFolder: () -> Unit = {},
+    onClearRecordingFolder: () -> Unit = {},
     onBatchScanRange: (startDateKey: String, endDateKey: String) -> Unit,
     onRunScheduledScanNow: () -> Unit = {},
     onUpdateSettings: ((DaylogSettings) -> DaylogSettings) -> Unit,
@@ -289,6 +291,8 @@ fun SettingsSheet(
                                     settings = settings,
                                     onUpdateSettings = onUpdateSettings,
                                     onOpenSnsSettings = { activePage = SettingsSubPage.SNS_SETTINGS },
+                                    onPickRecordingFolder = onPickRecordingFolder,
+                                    onClearRecordingFolder = onClearRecordingFolder,
                                 )
                             }
                         }
@@ -880,6 +884,8 @@ private fun CollectionItemsSubPage(
     settings: DaylogSettings,
     onUpdateSettings: ((DaylogSettings) -> DaylogSettings) -> Unit,
     onOpenSnsSettings: () -> Unit,
+    onPickRecordingFolder: () -> Unit = {},
+    onClearRecordingFolder: () -> Unit = {},
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -917,6 +923,37 @@ private fun CollectionItemsSubPage(
                 checked = settings.matchCallRecordings,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(matchCallRecordings = v) } },
             )
+            if (settings.matchCallRecordings) {
+                Text(
+                    text = "Recordings/ixio · Recordings/TPhoneCallRecords · Call 폴더를 모두 자동 참조합니다.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 2.dp),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onPickRecordingFolder,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = if (settings.customRecordingTreeUri.isBlank()) {
+                                "녹음 폴더 직접 연결 (선택)"
+                            } else {
+                                "녹음 폴더 다시 지정"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    if (settings.customRecordingTreeUri.isNotBlank()) {
+                        TextButton(onClick = onClearRecordingFolder) {
+                            Text("연결 해제", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
             SettingSwitchRow(
                 title = "문자 내역 조회",
                 checked = settings.collectSms,

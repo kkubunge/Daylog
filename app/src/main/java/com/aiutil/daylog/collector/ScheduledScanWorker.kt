@@ -7,10 +7,12 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.aiutil.daylog.App
 import com.aiutil.daylog.model.DateScanLog
@@ -75,10 +77,23 @@ class ScheduledScanWorker(
         var dataDays = 0
         var failedDays = 0
         var totalPayments = 0
+        var totalCalls = 0
         var summarizedCalls = 0
-        var remainingCallBudget = 25
+        var summarizedDays = 0
+        var remainingCallBudget = 60
+        var remainingDayBudget = 40
+        val shouldRunAi = settings.autoScanAiSummary && settings.geminiApiKey.isNotBlank()
 
-        // 중단 시에도 부분 성과가 남도록 10일 단위 청크로 수집·저장
+        runCatching {
+            setForeground(
+                buildProgressForegroundInfo(
+                    "Daylog 예약 데이터 불러오는 중",
+                    "${window.startDateKey} ~ ${window.endDateKey} 구간 수집 및 AI 요약 진행 중",
+                )
+            )
+        }
+
+        // 중단 시에도 부분 성과가 남도록 10일 단위 청크로 수집·저장 및 AI 요약 수행
         val subChunks = window.dateKeys.chunked(10)
         for (chunkKeys in subChunks) {
             val chunkTime = System.currentTimeMillis()
@@ -91,26 +106,47 @@ class ScheduledScanWorker(
                 val nonEmpty = collected.filter { it.hasAnyData }
                 if (nonEmpty.isNotEmpty()) {
                     App.daylogs.upsertAll(nonEmpty)
-                    if (settings.geminiApiKey.isNotBlank() && remainingCallBudget > 0) {
-                        val done = App.gemini.summarizePendingCalls(
+                    val callsUpdatedDates = mutableSetOf<String>()
+
+                    if (shouldRunAi && remainingCallBudget > 0) {
+                        val doneCalls = App.gemini.summarizePendingCalls(
                             context = applicationContext,
                             records = nonEmpty,
                             apiKey = settings.geminiApiKey,
                             maxCalls = remainingCallBudget,
                         ) { dKey, actId, summary ->
                             App.daylogs.updateCallAiSummary(dKey, actId, summary)
+                            callsUpdatedDates.add(dKey)
                         }
-                        summarizedCalls += done
-                        remainingCallBudget -= done
+                        summarizedCalls += doneCalls
+                        remainingCallBudget -= doneCalls
+                    }
+
+                    if (shouldRunAi && remainingDayBudget > 0) {
+                        val latestRecords = nonEmpty.map { rec ->
+                            App.daylogs.getRecord(rec.dateKey) ?: rec
+                        }
+                        val doneDays = App.gemini.summarizePendingDays(
+                            records = latestRecords,
+                            apiKey = settings.geminiApiKey,
+                            forceRefreshDateKeys = callsUpdatedDates,
+                            maxDays = remainingDayBudget,
+                        ) { dKey, daySummary ->
+                            App.daylogs.updateAiSummary(dKey, daySummary)
+                        }
+                        summarizedDays += doneDays
+                        remainingDayBudget -= doneDays
                     }
                 }
                 val logs = collected.map { rec ->
-                    ScheduledScanPlanner.toDateScanLog(rec, chunkTime, isScheduled = true)
+                    val latest = App.daylogs.getRecord(rec.dateKey) ?: rec
+                    ScheduledScanPlanner.toDateScanLog(latest, chunkTime, isScheduled = true)
                 }
                 App.scanHistory.recordScanResults(logs)
                 successDays += collected.size
                 dataDays += nonEmpty.size
                 totalPayments += logs.sumOf { it.paymentCount }
+                totalCalls += logs.sumOf { it.callCount }
             } else {
                 val err = attempt.exceptionOrNull()
                 val reason = err?.message?.take(60).orEmpty().ifBlank { "수집 오류" }
@@ -134,11 +170,22 @@ class ScheduledScanWorker(
             }
         }
 
-        val callPart = if (summarizedCalls > 0) " · 통화요약 ${summarizedCalls}건" else ""
-        val summaryMsg = if (failedDays == 0) {
-            "${window.startDateKey} ~ ${window.endDateKey} · ${successDays}일 완료 (${dataDays}일 데이터 · 결제 ${totalPayments}건$callPart)"
+        val missingAudioPermHint = if (
+            totalCalls > 0 &&
+            settings.matchCallRecordings &&
+            !collector.hasAudioPermission() &&
+            settings.customRecordingTreeUri.isBlank()
+        ) {
+            " · 통화녹음 권한 필요"
         } else {
-            "${window.startDateKey} ~ ${window.endDateKey} · 성공 ${successDays}일 / 실패 ${failedDays}일$callPart"
+            ""
+        }
+        val callPart = if (summarizedCalls > 0) " · 통화요약 ${summarizedCalls}건" else ""
+        val dayAiPart = if (summarizedDays > 0) " · AI브리핑 ${summarizedDays}일" else ""
+        val summaryMsg = if (failedDays == 0) {
+            "${window.startDateKey} ~ ${window.endDateKey} · ${successDays}일 완료 (${dataDays}일 데이터 · 통화 ${totalCalls}건 · 결제 ${totalPayments}건$callPart$dayAiPart$missingAudioPermHint)"
+        } else {
+            "${window.startDateKey} ~ ${window.endDateKey} · 성공 ${successDays}일 / 실패 ${failedDays}일$callPart$dayAiPart$missingAudioPermHint"
         }
 
         App.scanHistory.recordScheduledRun(
@@ -156,6 +203,30 @@ class ScheduledScanWorker(
 
         postSummaryNotification("Daylog 예약 불러오기 완료", summaryMsg)
         return Result.success()
+    }
+
+    private fun buildProgressForegroundInfo(title: String, message: String): ForegroundInfo {
+        val mgr = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && mgr != null) {
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                "Daylog 예약 불러오기",
+                NotificationManager.IMPORTANCE_LOW,
+            )
+            mgr.createNotificationChannel(ch)
+        }
+        val notif = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_popup_sync)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setOngoing(true)
+            .setProgress(0, 0, true)
+            .build()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(PROGRESS_NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            ForegroundInfo(PROGRESS_NOTIF_ID, notif)
+        }
     }
 
     private fun postSummaryNotification(title: String, message: String) {
@@ -194,6 +265,7 @@ class ScheduledScanWorker(
 
     companion object {
         private const val CHANNEL_ID = "daylog_scheduled_scan"
+        private const val PROGRESS_NOTIF_ID = 4401
         private const val NOTIF_ID = 4402
     }
 }

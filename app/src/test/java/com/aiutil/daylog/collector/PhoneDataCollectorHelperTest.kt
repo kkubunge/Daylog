@@ -5,8 +5,10 @@ import com.aiutil.daylog.model.SnsPlatform
 import com.aiutil.daylog.util.DateUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
 
 class PhoneDataCollectorHelperTest {
 
@@ -60,5 +62,110 @@ class PhoneDataCollectorHelperTest {
         assertFalse(settings.isSnsContentAllowed(SnsPlatform.INSTAGRAM, "인스타", "좋아요를 눌렀습니다"))
         assertFalse(settings.isSnsContentAllowed(SnsPlatform.KAKAOTALK, "오픈채팅 알림", "공지사항"))
         assertFalse(settings.copy(collectSns = false).isSnsContentAllowed(SnsPlatform.KAKAOTALK, "홍길동", "안녕하세요"))
+    }
+
+    @Test
+    fun `Recordings 하위의 ixio와 TPhoneCallRecords 폴더 녹음 파일을 최우선으로 인식한다`() {
+        assertEquals(
+            2,
+            PhoneDataCollector.classifyRecordingSource(
+                folderPath = "Recordings/ixio/",
+                displayName = "홍길동_20261120_143025.m4a",
+                requireAudioExtension = true,
+            ),
+        )
+        assertEquals(
+            2,
+            PhoneDataCollector.classifyRecordingSource(
+                folderPath = "Recordings/TPhoneCallRecords/",
+                displayName = "01012345678_20261120143025.amr",
+                requireAudioExtension = true,
+            ),
+        )
+        assertEquals(
+            "녹음 있음(ixio)",
+            PhoneDataCollector.resolveRecordingSourceBadge("Recordings/ixio", "홍길동_20261120_143025.m4a"),
+        )
+        assertEquals(
+            "녹음 있음(T전화)",
+            PhoneDataCollector.resolveRecordingSourceBadge("Recordings/TPhoneCallRecords", "01012345678_20261120143025.amr"),
+        )
+        // 벨소리나 숨김 메타 파일은 제외
+        assertEquals(0, PhoneDataCollector.classifyRecordingSource("Ringtones", "ring.mp3", requireAudioExtension = true))
+        assertEquals(0, PhoneDataCollector.classifyRecordingSource("Recordings/ixio", ".nomedia", requireAudioExtension = true))
+    }
+
+    @Test
+    fun `다양한 녹음 파일명 타임스탬프를 파싱하고 수정 시각이 바뀐 과거 통화도 중복 없이 1대1 매칭한다`() {
+        val baseCal = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 20, 14, 30, 10)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val call1Start = baseCal.timeInMillis
+        val call2Start = call1Start + 120_000L // 14:32:10
+
+        val parsedIxio = PhoneDataCollector.parseRecordingTimestampMs("김팀장_20261120_143018.m4a")
+        val parsedTPhone = PhoneDataCollector.parseRecordingTimestampMs("01033334444_20261120143215.amr")
+        val parsedShortYear = PhoneDataCollector.parseRecordingTimestampMs("통화 녹음 박대리_261120_143025.m4a")
+
+        assertNotNull(parsedIxio)
+        assertNotNull(parsedTPhone)
+        assertNotNull(parsedShortYear)
+
+        // 기기 이동으로 파일 수정시각(dateModifiedMs)이 10일 뒤로 바뀌어 있는 상황을 시뮬레이션
+        val copiedLaterMs = call1Start + 10L * 86_400_000L
+
+        val recordings = listOf(
+            PhoneDataCollector.AudioRecordingInfo(
+                uri = "content://media/external/audio/media/101",
+                displayName = "01033334444_20261120143215.amr",
+                folderPath = "Recordings/TPhoneCallRecords",
+                dateModifiedMs = copiedLaterMs,
+                durationMs = 65_000L,
+                parsedNameTimestampMs = parsedTPhone,
+                sourcePriority = 2,
+            ),
+            PhoneDataCollector.AudioRecordingInfo(
+                uri = "content://media/external/audio/media/102",
+                displayName = "김팀장_20261120_143018.m4a",
+                folderPath = "Recordings/ixio",
+                dateModifiedMs = copiedLaterMs,
+                durationMs = 88_000L,
+                parsedNameTimestampMs = parsedIxio,
+                sourcePriority = 2,
+            ),
+        )
+
+        val calls = listOf(
+            // 통화 1: 김팀장 (녹음 102와 매칭되어야 함)
+            PhoneDataCollector.CallMatchCandidate(
+                callKey = "call_1",
+                callStartMs = call1Start,
+                durationSec = 90L,
+                personName = "김팀장",
+                rawNumber = "010-1111-2222",
+            ),
+            // 통화 2: 다른 번호 010-5555-6666 (14:32:00, 녹음 없음 -> 01033334444 녹음이 오매칭되면 안 됨)
+            PhoneDataCollector.CallMatchCandidate(
+                callKey = "call_no_rec",
+                callStartMs = call2Start - 10_000L,
+                durationSec = 40L,
+                personName = "정과장",
+                rawNumber = "010-5555-6666",
+            ),
+            // 통화 3: 이대리 010-3333-4444 (녹음 101과 매칭되어야 함)
+            PhoneDataCollector.CallMatchCandidate(
+                callKey = "call_3",
+                callStartMs = call2Start,
+                durationSec = 65L,
+                personName = "이대리",
+                rawNumber = "+82 10-3333-4444",
+            ),
+        )
+
+        val matched = PhoneDataCollector.matchCallsToRecordings(calls, recordings)
+        assertEquals("content://media/external/audio/media/102", matched["call_1"]?.uri)
+        assertEquals("content://media/external/audio/media/101", matched["call_3"]?.uri)
+        assertEquals(null, matched["call_no_rec"])
     }
 }
