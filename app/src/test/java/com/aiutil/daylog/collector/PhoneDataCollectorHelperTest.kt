@@ -1,7 +1,11 @@
 package com.aiutil.daylog.collector
 
+import com.aiutil.daylog.model.ActivityItem
+import com.aiutil.daylog.model.ActivityType
+import com.aiutil.daylog.model.DayRecord
 import com.aiutil.daylog.model.DaylogSettings
 import com.aiutil.daylog.model.SnsPlatform
+import com.aiutil.daylog.ui.feed.matchesFeedRecordQuery
 import com.aiutil.daylog.util.DateUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -167,5 +171,29 @@ class PhoneDataCollectorHelperTest {
         assertEquals("content://media/external/audio/media/102", matched["call_1"]?.uri)
         assertEquals("content://media/external/audio/media/101", matched["call_3"]?.uri)
         assertEquals(null, matched["call_no_rec"])
+    }
+
+    @Test
+    fun `저장된 통화 녹음 AI 요약 본문 키워드로 전체 기록 검색에서 언제든 날짜를 찾을 수 있다`() {
+        val record = DayRecord(
+            dateKey = "2026-11-20",
+            activities = listOf(
+                ActivityItem(
+                    id = "call_77",
+                    dateKey = "2026-11-20",
+                    timestampMs = 1_795_000_000_000L,
+                    type = ActivityType.CALL,
+                    title = "김팀장",
+                    detail = "수신 · 3분 12초 · 녹음 있음(ixio)",
+                    audioUri = "content://media/external/audio/media/77",
+                    aiCallSummary = "• 반도체 신규 장비 견적서를 금요일 오후 3시까지 전달하기로 합의",
+                )
+            ),
+        )
+
+        assertTrue(matchesFeedRecordQuery(record, "견적서"))
+        assertTrue(matchesFeedRecordQuery(record, "금요일 오후 3시"))
+        assertTrue(matchesFeedRecordQuery(record, "반도체"))
+        assertFalse(matchesFeedRecordQuery(record, "존재하지않는단어"))
     }
 }

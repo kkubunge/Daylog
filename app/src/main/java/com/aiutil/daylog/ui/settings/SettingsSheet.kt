@@ -142,6 +142,7 @@ fun SettingsSheet(
     permissionStatus: PermissionStatus,
     isTrackingRunning: Boolean,
     isBatchScanning: Boolean,
+    batchProgressLabel: String = "",
     aliases: List<SavedPlaceAlias> = emptyList(),
     scanLogsByDate: Map<String, DateScanLog> = emptyMap(),
     scheduledRuns: List<ScheduledRunLog> = emptyList(),
@@ -338,6 +339,7 @@ fun SettingsSheet(
                                     batchStartKey = batchStartKey,
                                     batchEndKey = batchEndKey,
                                     isBatchScanning = isBatchScanning,
+                                    batchProgressLabel = batchProgressLabel,
                                     onSelectPreset = { s, e ->
                                         batchStartKey = s
                                         batchEndKey = e
@@ -1232,6 +1234,7 @@ private fun BatchScanSubPage(
     batchStartKey: String,
     batchEndKey: String,
     isBatchScanning: Boolean,
+    batchProgressLabel: String = "",
     onSelectPreset: (startKey: String, endKey: String) -> Unit,
     onOpenRangePicker: () -> Unit,
     onBatchScanRange: (startDateKey: String, endDateKey: String) -> Unit,
@@ -1344,9 +1347,13 @@ private fun BatchScanSubPage(
                         color = MaterialTheme.colorScheme.onPrimary,
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("데이터 불러오는 중...")
+                    Text(
+                        text = batchProgressLabel.ifBlank { "데이터 수집 및 통화 요약 저장 중..." },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 } else {
-                    Text("선택 기간 불러오기 (${selectedDaysCount}일)")
+                    Text("선택 기간 불러오기 (${selectedDaysCount}일 · 통화 요약 포함)")
                 }
             }
         }

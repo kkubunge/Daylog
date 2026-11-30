@@ -14,6 +14,7 @@ import com.aiutil.daylog.model.PlaceCategory
 import com.aiutil.daylog.model.PlaceVisit
 import com.aiutil.daylog.util.DateUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -100,9 +101,23 @@ class GeminiClient {
             val blob = buildString {
                 append(rec.dateKey).append(' ')
                 append(rec.quickNote).append(' ')
-                rec.places.forEach { append(it.placeName).append(' ').append(it.address).append(' ') }
-                rec.photos.forEach { append(it.placeLabel).append(' ').append(it.aiCaption).append(' ') }
-                rec.activities.forEach { append(it.title).append(' ').append(it.detail).append(' ') }
+                append(rec.aiSummary).append(' ')
+                rec.places.forEach {
+                    append(it.placeName).append(' ')
+                    append(it.nearbyPoi).append(' ')
+                    append(it.address).append(' ')
+                }
+                rec.photos.forEach {
+                    append(it.placeLabel).append(' ')
+                    append(it.nearbyPoi).append(' ')
+                    append(it.aiCaption).append(' ')
+                }
+                rec.activities.forEach {
+                    append(it.title).append(' ')
+                    append(it.detail).append(' ')
+                    append(it.fullText).append(' ')
+                    append(it.aiCallSummary).append(' ')
+                }
             }.lowercase()
             tokens.count { blob.contains(it) }
         }
@@ -332,7 +347,9 @@ class GeminiClient {
         context: Context,
         records: List<DayRecord>,
         apiKey: String,
-        maxCalls: Int = 20,
+        maxCalls: Int = Int.MAX_VALUE,
+        skipActivityIds: Set<String> = emptySet(),
+        onProgress: ((completed: Int, total: Int, callerTitle: String) -> Unit)? = null,
         onSummarized: suspend (dateKey: String, activityId: String, summary: String) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
@@ -342,14 +359,22 @@ class GeminiClient {
             .sortedByDescending { it.dateKey }
             .flatMap { rec ->
                 rec.activities
-                    .filter { it.type == ActivityType.CALL && it.audioUri.isNotBlank() && it.aiCallSummary.isBlank() }
+                    .filter {
+                        it.type == ActivityType.CALL &&
+                            it.audioUri.isNotBlank() &&
+                            it.aiCallSummary.isBlank() &&
+                            it.id !in skipActivityIds
+                    }
                     .sortedByDescending { it.timestampMs }
                     .map { rec.dateKey to it }
             }
             .take(maxCalls)
 
+        if (pending.isEmpty()) return@withContext 0
+
         var done = 0
-        for ((dateKey, call) in pending) {
+        pending.forEachIndexed { idx, (dateKey, call) ->
+            onProgress?.invoke(done, pending.size, call.title)
             val summary = summarizeCallRecording(
                 context = context,
                 audioUri = call.audioUri,
@@ -361,7 +386,11 @@ class GeminiClient {
                 onSummarized(dateKey, call.id, summary)
                 done++
             }
+            if (idx < pending.lastIndex) {
+                delay(250L)
+            }
         }
+        onProgress?.invoke(done, pending.size, "")
         done
     }
 
@@ -433,21 +462,31 @@ class GeminiClient {
         val cleanKey = rawApiKey.trim()
         if (cleanKey.isEmpty()) return null
         val mediaType = "application/json; charset=utf-8".toMediaType()
+        val urls = resolveGeminiEndpoints(cleanKey)
 
-        for (url in resolveGeminiEndpoints(cleanKey)) {
-            val result = runCatching {
-                val request = Request.Builder()
-                    .url(url)
-                    .header("x-goog-api-key", cleanKey)
-                    .post(bodyJson.toRequestBody(mediaType))
-                    .build()
-                httpClient.newCall(request).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val raw = resp.body?.string() ?: return@use null
-                    extractGeminiText(raw)
-                }
-            }.getOrNull()
-            if (!result.isNullOrBlank()) return result
+        repeat(2) { attempt ->
+            var sawRateLimitOrServerBusy = false
+            for (url in urls) {
+                val result = runCatching {
+                    val request = Request.Builder()
+                        .url(url)
+                        .header("x-goog-api-key", cleanKey)
+                        .post(bodyJson.toRequestBody(mediaType))
+                        .build()
+                    httpClient.newCall(request).execute().use { resp ->
+                        if (resp.code == 429 || resp.code == 503) {
+                            sawRateLimitOrServerBusy = true
+                            return@use null
+                        }
+                        if (!resp.isSuccessful) return@use null
+                        val raw = resp.body?.string() ?: return@use null
+                        extractGeminiText(raw)
+                    }
+                }.getOrNull()
+                if (!result.isNullOrBlank()) return result
+            }
+            if (!sawRateLimitOrServerBusy || attempt >= 1) return null
+            runCatching { Thread.sleep(1500L) }
         }
         return null
     }
@@ -550,7 +589,19 @@ internal fun buildRecordsContext(records: List<DayRecord>, maxDays: Int = 40): S
             }
             if (rec.activities.isNotEmpty()) {
                 append("\n활동:")
-                rec.activities.take(18).forEach { act ->
+                // 통화 요약이나 결제가 있는 중요 활동이 많을 때도 잘리지 않도록 우선 선별 후 시간순 정렬
+                val selectedActivities = if (rec.activities.size <= 24) {
+                    rec.activities
+                } else {
+                    val important = rec.activities.filter {
+                        it.aiCallSummary.isNotBlank() ||
+                            it.type == ActivityType.CALL ||
+                            it.type == ActivityType.PAYMENT
+                    }
+                    val others = rec.activities.filterNot { it in important }
+                    (important + others).take(24).sortedBy { it.timestampMs }
+                }
+                selectedActivities.forEach { act ->
                     val label = if (act.type == ActivityType.SNS) act.snsPlatform.displayName else act.type.label
                     append("\n- ${DateUtils.formatTimeHm(act.timestampMs)} [$label] ${act.title}: ${act.detail}")
                     if (act.aiCallSummary.isNotBlank()) {

@@ -2,6 +2,7 @@ package com.aiutil.daylog
 
 import android.app.Application
 import com.aiutil.daylog.ai.GeminiClient
+import com.aiutil.daylog.collector.DataIngestCoordinator
 import com.aiutil.daylog.collector.PhoneDataCollector
 import com.aiutil.daylog.collector.ScheduledScanScheduler
 import com.aiutil.daylog.data.DaylogStore
@@ -37,6 +38,17 @@ class App : Application() {
             geocoder = geocoder,
         )
         gemini = GeminiClient()
+        ingest = DataIngestCoordinator(
+            appContext = applicationContext,
+            settingsStore = settings,
+            daylogStore = daylogs,
+            scanHistoryStore = scanHistory,
+            collector = collector,
+            geocoder = geocoder,
+            gemini = gemini,
+        )
+        ingest.ensureRealtimeObserversRegistered()
+        ingest.launchCatchUpForSavedRecords()
         updater = AppUpdater(applicationContext)
         ScheduledScanScheduler.syncSchedule(this, settings.settings.value)
         if (settings.settings.value.autoCheckUpdateOnLaunch) {
@@ -70,6 +82,9 @@ class App : Application() {
             private set
 
         lateinit var gemini: GeminiClient
+            private set
+
+        lateinit var ingest: DataIngestCoordinator
             private set
 
         lateinit var updater: AppUpdater

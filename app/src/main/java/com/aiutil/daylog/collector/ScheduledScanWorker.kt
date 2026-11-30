@@ -73,96 +73,40 @@ class ScheduledScanWorker(
             return Result.success()
         }
 
-        var successDays = 0
-        var dataDays = 0
-        var failedDays = 0
-        var totalPayments = 0
-        var totalCalls = 0
-        var summarizedCalls = 0
-        var summarizedDays = 0
-        var remainingCallBudget = 60
-        var remainingDayBudget = 40
-        val shouldRunAi = settings.autoScanAiSummary && settings.geminiApiKey.isNotBlank()
-
         runCatching {
             setForeground(
                 buildProgressForegroundInfo(
                     "Daylog 예약 데이터 불러오는 중",
-                    "${window.startDateKey} ~ ${window.endDateKey} 구간 수집 및 AI 요약 진행 중",
+                    "${window.startDateKey} ~ ${window.endDateKey} 구간 수집 및 통화 AI 요약 중",
                 )
             )
         }
 
-        // 중단 시에도 부분 성과가 남도록 10일 단위 청크로 수집·저장 및 AI 요약 수행
-        val subChunks = window.dateKeys.chunked(10)
-        for (chunkKeys in subChunks) {
-            val chunkTime = System.currentTimeMillis()
-            val attempt = runCatching {
-                val existingMap = App.daylogs.records.value.associateBy { it.dateKey }
-                collector.collectBatch(chunkKeys, existingMap, settings)
-            }
-            val collected = attempt.getOrNull()
-            if (collected != null) {
-                val nonEmpty = collected.filter { it.hasAnyData }
-                if (nonEmpty.isNotEmpty()) {
-                    App.daylogs.upsertAll(nonEmpty)
-                    val callsUpdatedDates = mutableSetOf<String>()
-
-                    if (shouldRunAi && remainingCallBudget > 0) {
-                        val doneCalls = App.gemini.summarizePendingCalls(
-                            context = applicationContext,
-                            records = nonEmpty,
-                            apiKey = settings.geminiApiKey,
-                            maxCalls = remainingCallBudget,
-                        ) { dKey, actId, summary ->
-                            App.daylogs.updateCallAiSummary(dKey, actId, summary)
-                            callsUpdatedDates.add(dKey)
-                        }
-                        summarizedCalls += doneCalls
-                        remainingCallBudget -= doneCalls
-                    }
-
-                    if (shouldRunAi && remainingDayBudget > 0) {
-                        val latestRecords = nonEmpty.map { rec ->
-                            App.daylogs.getRecord(rec.dateKey) ?: rec
-                        }
-                        val doneDays = App.gemini.summarizePendingDays(
-                            records = latestRecords,
-                            apiKey = settings.geminiApiKey,
-                            forceRefreshDateKeys = callsUpdatedDates,
-                            maxDays = remainingDayBudget,
-                        ) { dKey, daySummary ->
-                            App.daylogs.updateAiSummary(dKey, daySummary)
-                        }
-                        summarizedDays += doneDays
-                        remainingDayBudget -= doneDays
-                    }
-                }
-                val logs = collected.map { rec ->
-                    val latest = App.daylogs.getRecord(rec.dateKey) ?: rec
-                    ScheduledScanPlanner.toDateScanLog(latest, chunkTime, isScheduled = true)
-                }
-                App.scanHistory.recordScanResults(logs)
-                successDays += collected.size
-                dataDays += nonEmpty.size
-                totalPayments += logs.sumOf { it.paymentCount }
-                totalCalls += logs.sumOf { it.callCount }
-            } else {
-                val err = attempt.exceptionOrNull()
-                val reason = err?.message?.take(60).orEmpty().ifBlank { "수집 오류" }
-                val failedLogs = chunkKeys.map { key ->
-                    DateScanLog(
-                        dateKey = key,
-                        status = ScanStatus.FAILED,
-                        scannedAtMs = chunkTime,
-                        isScheduled = true,
-                        errorMessage = reason,
+        val batchResult = App.ingest.ingestDateKeysSuspend(
+            dateKeys = window.dateKeys,
+            isScheduled = true,
+            summarizeDayBriefing = true,
+            maxDayBriefings = 60,
+            updateUiProgress = true,
+            onProgressText = { stageMsg ->
+                runCatching {
+                    setForeground(
+                        buildProgressForegroundInfo(
+                            "Daylog 예약 데이터 · AI 요약 저장 중",
+                            stageMsg,
+                        )
                     )
                 }
-                App.scanHistory.recordScanResults(failedLogs)
-                failedDays += chunkKeys.size
-            }
-        }
+            },
+        )
+
+        val successDays = batchResult.successDays
+        val dataDays = batchResult.dataDays
+        val failedDays = batchResult.failedDays
+        val totalPayments = batchResult.totalPayments
+        val totalCalls = batchResult.totalCalls
+        val summarizedCalls = batchResult.summarizedCalls
+        val summarizedDays = batchResult.summarizedDays
 
         if (settings.autoScanStepBackDaily && successDays > 0) {
             App.settings.update { cur ->

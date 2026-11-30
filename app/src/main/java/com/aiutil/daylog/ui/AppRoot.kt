@@ -69,19 +69,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.aiutil.daylog.App
-import com.aiutil.daylog.collector.ScheduledScanPlanner
 import com.aiutil.daylog.collector.ScheduledScanScheduler
 import com.aiutil.daylog.location.LocationTrackerService
 import com.aiutil.daylog.model.ActivityItem
 import com.aiutil.daylog.model.ActivityType
 import com.aiutil.daylog.model.AiSearchResult
-import com.aiutil.daylog.model.DateScanLog
 import com.aiutil.daylog.model.DayPhoto
 import com.aiutil.daylog.model.PermissionStatus
 import com.aiutil.daylog.model.PlaceCategory
 import com.aiutil.daylog.model.PlaceSource
 import com.aiutil.daylog.model.PlaceVisit
-import com.aiutil.daylog.model.ScanStatus
 import com.aiutil.daylog.model.SnsPlatform
 import com.aiutil.daylog.ui.calendar.CalendarScreen
 import com.aiutil.daylog.ui.components.PhotoLightboxDialog
@@ -140,6 +137,7 @@ fun AppRoot(
     val scanLogsByDate by App.scanHistory.dateLogs.collectAsState()
     val scheduledRuns by App.scanHistory.runLogs.collectAsState()
     val isTrackingRunning by LocationTrackerService.isRunning.collectAsState()
+    val ingestProgress by App.ingest.progress.collectAsState()
     val updateState by App.updater.state.collectAsState()
     val hasAvailableUpdate = updateState is UpdateUiState.UpdateAvailable
 
@@ -157,6 +155,7 @@ fun AppRoot(
     var aiSearchResult by remember { mutableStateOf<AiSearchResult?>(null) }
     var autoScannedDates by remember { mutableStateOf(setOf<String>()) }
     val hasGeminiKey = settings.geminiApiKey.isNotBlank()
+    val isBusyScanning = isScanning || ingestProgress.isBusy
 
     val recordingFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -169,8 +168,9 @@ fun AppRoot(
                 )
             }
             App.settings.update { it.copy(customRecordingTreeUri = treeUri.toString()) }
+            App.ingest.launchCatchUpForSavedRecords()
             scope.launch {
-                snackbarHostState.showSnackbar("통화 녹음 폴더를 연결했습니다. 새로고침 시 하위 ixio · TPhoneCallRecords 등을 함께 탐색합니다.")
+                snackbarHostState.showSnackbar("통화 녹음 폴더를 연결했습니다. 저장된 통화 녹음 매칭 및 AI 요약을 자동 진행합니다.")
             }
         }
     }
@@ -188,84 +188,17 @@ fun AppRoot(
         scope.launch {
             isScanning = true
             try {
-                if (showToast) {
-                    App.geocoder.clearCache()
-                    App.collector.regeocodeGpsVisitsForDate(dateKey)
-                }
-                val existing = App.daylogs.getRecord(dateKey)
-                val updated = App.collector.collectDate(dateKey, existing, settings)
-                App.daylogs.upsertRecord(updated)
-                App.scanHistory.recordScanResults(
-                    listOf(
-                        ScheduledScanPlanner.toDateScanLog(
-                            record = updated,
-                            scannedAtMs = System.currentTimeMillis(),
-                            isScheduled = false,
-                        )
-                    )
+                val (updated, summarizedCalls) = App.ingest.ingestSingleDate(
+                    dateKey = dateKey,
+                    regeocodeGps = showToast,
+                    summarizeDayBriefing = true,
                 )
                 autoScannedDates = autoScannedDates + dateKey
                 if (showToast) {
+                    val callSummaryTag = if (summarizedCalls > 0) " · 통화요약 ${summarizedCalls}건" else ""
                     snackbarHostState.showSnackbar(
-                        "${DateUtils.formatShortKoreanDate(dateKey)} 조회 완료 (장소 ${updated.places.size} · 사진 ${updated.photos.size} · 활동 ${updated.activities.size})"
+                        "${DateUtils.formatShortKoreanDate(dateKey)} 저장 완료 (장소 ${updated.places.size} · 사진 ${updated.photos.size} · 활동 ${updated.activities.size}$callSummaryTag)"
                     )
-                }
-
-                // Gemini API 키가 있으면 미분류 장소 상호, 미요약 통화 녹음, 일일 AI 브리핑을 백그라운드로 자동 보강
-                if (hasGeminiKey) {
-                    val missingPoiVisits = updated.places.filter { it.nearbyPoi.isBlank() }.take(4)
-                    val hasPendingCalls = updated.activities.any {
-                        it.type == ActivityType.CALL && it.audioUri.isNotBlank() && it.aiCallSummary.isBlank()
-                    }
-                    val needsDaySummary = settings.autoScanAiSummary &&
-                        updated.hasAnyData &&
-                        updated.aiSummary.isBlank()
-                    if (missingPoiVisits.isNotEmpty() || hasPendingCalls || needsDaySummary) {
-                        scope.launch {
-                            for (visit in missingPoiVisits) {
-                                val res = App.gemini.inferPlaceCategoryAndPoi(
-                                    visit = visit,
-                                    activities = updated.activities,
-                                    apiKey = settings.geminiApiKey,
-                                )
-                                if (res != null && (res.second.isNotBlank() || res.first != visit.category)) {
-                                    App.daylogs.updatePlaceClassification(dateKey, visit.id, res.first, res.second)
-                                }
-                            }
-                            var newCallSummaries = 0
-                            if (hasPendingCalls) {
-                                newCallSummaries = App.gemini.summarizePendingCalls(
-                                    context = context,
-                                    records = listOf(updated),
-                                    apiKey = settings.geminiApiKey,
-                                    maxCalls = 12,
-                                ) { dKey, actId, summary ->
-                                    App.daylogs.updateCallAiSummary(dKey, actId, summary)
-                                }
-                            }
-                            val latestRec = App.daylogs.getRecord(dateKey) ?: updated
-                            if (settings.autoScanAiSummary && latestRec.hasAnyData && (latestRec.aiSummary.isBlank() || newCallSummaries > 0)) {
-                                val daySummary = App.gemini.summarizeDayFacts(latestRec, settings.geminiApiKey)
-                                if (!daySummary.isNullOrBlank()) {
-                                    App.daylogs.updateAiSummary(dateKey, daySummary)
-                                }
-                            }
-                            if (newCallSummaries > 0) {
-                                val refreshed = App.daylogs.getRecord(dateKey)
-                                if (refreshed != null) {
-                                    App.scanHistory.recordScanResults(
-                                        listOf(
-                                            ScheduledScanPlanner.toDateScanLog(
-                                                record = refreshed,
-                                                scannedAtMs = System.currentTimeMillis(),
-                                                isScheduled = false,
-                                            )
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             } finally {
                 isScanning = false
@@ -275,7 +208,13 @@ fun AppRoot(
 
     fun selectAndLoadDate(dateKey: String) {
         selectedDateKey = dateKey
-        if (dateKey !in autoScannedDates) {
+        // 이미 수집·저장된 과거 날짜는 페이지를 볼 때 재스캔/요약하지 않고 즉시 표시하며,
+        // 아직 한 번도 수집된 적 없는 날짜이거나 오늘 날짜 최초 진입일 때만 수집·저장(+통화 요약)을 수행한다.
+        val neverScanned = dateKey !in autoScannedDates &&
+            recordsByDate[dateKey] == null &&
+            scanLogsByDate[dateKey] == null
+        val isInitialToday = dateKey == todayKey && todayKey !in autoScannedDates
+        if (neverScanned || isInitialToday) {
             scanDate(dateKey, showToast = false)
         }
     }
@@ -285,86 +224,26 @@ fun AppRoot(
             onRequestRuntimePermissions()
             return
         }
-        if (isScanning) return
-        scope.launch {
-            isScanning = true
-            try {
-                val keys = DateUtils.dateKeysBetween(startDateKey, endDateKey, maxDays = 180)
-                if (keys.isEmpty()) return@launch
-                val existingMap = records.associateBy { it.dateKey }
-                val scanned = App.collector.collectBatch(keys, existingMap, settings)
-                val nonEmpty = scanned.filter { it.hasAnyData }
-                if (nonEmpty.isNotEmpty()) {
-                    App.daylogs.upsertAll(nonEmpty)
-                }
-                val scanNowMs = System.currentTimeMillis()
-                App.scanHistory.recordScanResults(
-                    scanned.map { rec ->
-                        ScheduledScanPlanner.toDateScanLog(
-                            record = rec,
-                            scannedAtMs = scanNowMs,
-                            isScheduled = false,
-                        )
-                    }
-                )
-                autoScannedDates = autoScannedDates + keys
-                val paymentCount = nonEmpty.sumOf { rec ->
-                    rec.activities.count { it.type == ActivityType.PAYMENT }
-                }
-                val callCount = nonEmpty.sumOf { rec ->
-                    rec.activities.count { it.type == ActivityType.CALL }
-                }
-                val fromLabel = keys.last()
-                val toLabel = keys.first()
-                snackbarHostState.showSnackbar(
-                    "$fromLabel ~ $toLabel (${keys.size}일 중 ${nonEmpty.size}일 수집 · 통화 ${callCount}건 · 결제 ${paymentCount}건)"
-                )
+        if (isBusyScanning) return
+        val keys = DateUtils.dateKeysBetween(startDateKey, endDateKey, maxDays = 180)
+        if (keys.isEmpty()) return
+        autoScannedDates = autoScannedDates + keys
 
-                if (hasGeminiKey && settings.autoScanAiSummary && nonEmpty.isNotEmpty()) {
-                    scope.launch {
-                        val callsUpdatedDates = mutableSetOf<String>()
-                        val callCountDone = App.gemini.summarizePendingCalls(
-                            context = context,
-                            records = nonEmpty,
-                            apiKey = settings.geminiApiKey,
-                            maxCalls = 50,
-                        ) { dKey, actId, summary ->
-                            App.daylogs.updateCallAiSummary(dKey, actId, summary)
-                            callsUpdatedDates.add(dKey)
-                        }
-                        val latestRecords = nonEmpty.map { rec ->
-                            App.daylogs.getRecord(rec.dateKey) ?: rec
-                        }
-                        val dayCountDone = App.gemini.summarizePendingDays(
-                            records = latestRecords,
-                            apiKey = settings.geminiApiKey,
-                            forceRefreshDateKeys = callsUpdatedDates,
-                            maxDays = 40,
-                        ) { dKey, daySummary ->
-                            App.daylogs.updateAiSummary(dKey, daySummary)
-                        }
-                        if (callCountDone > 0) {
-                            val updatedLogs = nonEmpty.map { rec ->
-                                val latest = App.daylogs.getRecord(rec.dateKey) ?: rec
-                                ScheduledScanPlanner.toDateScanLog(
-                                    record = latest,
-                                    scannedAtMs = System.currentTimeMillis(),
-                                    isScheduled = false,
-                                )
-                            }
-                            App.scanHistory.recordScanResults(updatedLogs)
-                        }
-                        if (callCountDone > 0 || dayCountDone > 0) {
-                            val summaryParts = buildList {
-                                if (callCountDone > 0) add("통화 녹음 요약 ${callCountDone}건")
-                                if (dayCountDone > 0) add("일일 AI 브리핑 ${dayCountDone}일")
-                            }.joinToString(" · ")
-                            snackbarHostState.showSnackbar("$summaryParts 완료했습니다.")
-                        }
-                    }
-                }
-            } finally {
-                isScanning = false
+        // 설정 창을 닫거나 다른 탭으로 이동해도 끝까지 수집·저장 및 통화 녹음 AI 요약을 완료한다.
+        App.ingest.launchBatchIngestInAppScope(
+            startDateKey = startDateKey,
+            endDateKey = endDateKey,
+            maxDays = 180,
+        ) { result, fromLabel, toLabel ->
+            scope.launch {
+                val extraParts = buildList {
+                    if (result.summarizedCalls > 0) add("통화요약 ${result.summarizedCalls}건")
+                    if (result.summarizedDays > 0) add("AI브리핑 ${result.summarizedDays}일")
+                }.joinToString(" · ")
+                val suffix = if (extraParts.isNotBlank()) " · $extraParts" else ""
+                snackbarHostState.showSnackbar(
+                    "$fromLabel ~ $toLabel 저장 완료 (${result.dataDays}일 데이터 · 통화 ${result.totalCalls}건 · 결제 ${result.totalPayments}건$suffix)"
+                )
             }
         }
     }
@@ -752,7 +631,7 @@ fun AppRoot(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { scanDate(selectedDateKey, showToast = true) }, enabled = !isScanning) {
+                    IconButton(onClick = { scanDate(selectedDateKey, showToast = true) }, enabled = !isBusyScanning) {
                         Icon(Icons.Default.Refresh, contentDescription = "선택 날짜 새로고침")
                     }
                     IconButton(onClick = { showSettings = true }) {
@@ -821,7 +700,7 @@ fun AppRoot(
                     todayKey = todayKey,
                     selectedDateKey = selectedDateKey,
                     recordsByDate = recordsByDate,
-                    isScanning = isScanning,
+                    isScanning = isBusyScanning,
                     isAiBusy = isAiBusy,
                     hasGeminiKey = hasGeminiKey,
                     permissionStatus = permissionStatus,
@@ -902,7 +781,7 @@ fun AppRoot(
             DayDetailSheet(
             dateKey = sheetDate,
             record = recordsByDate[sheetDate],
-            isScanning = isScanning,
+            isScanning = isBusyScanning,
             isAiBusy = isAiBusy,
             stayThresholdMin = settings.stayThresholdMin,
             onDismiss = { detailSheetDateKey = null },
@@ -950,7 +829,8 @@ fun AppRoot(
                 settings = settings,
                 permissionStatus = permissionStatus,
                 isTrackingRunning = isTrackingRunning,
-                isBatchScanning = isScanning,
+                isBatchScanning = isBusyScanning,
+                batchProgressLabel = ingestProgress.stageLabel,
                 aliases = aliases,
                 scanLogsByDate = scanLogsByDate,
                 scheduledRuns = scheduledRuns,
@@ -986,8 +866,13 @@ fun AppRoot(
                 }
             },
             onUpdateSettings = { transform ->
+                val prevKey = App.settings.settings.value.geminiApiKey
                 App.settings.update(transform)
-                ScheduledScanScheduler.syncSchedule(context, App.settings.settings.value)
+                val updatedSettings = App.settings.settings.value
+                ScheduledScanScheduler.syncSchedule(context, updatedSettings)
+                if (updatedSettings.geminiApiKey.isNotBlank() && updatedSettings.geminiApiKey != prevKey) {
+                    App.ingest.launchCatchUpForSavedRecords()
+                }
             },
             onExportJsonBackup = { scope.launch { shareBackupJson(context) } },
             onClearAllRecords = {

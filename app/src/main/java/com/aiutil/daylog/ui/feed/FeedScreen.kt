@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Search
@@ -96,22 +97,7 @@ fun FeedScreen(
                 FeedFilter.SNS -> rec.activities.any { it.type == ActivityType.SNS }
             }
             if (!matchType) return@filter false
-            if (q.isEmpty()) return@filter true
-
-            rec.dateKey.contains(q) ||
-                rec.quickNote.lowercase().contains(q) ||
-                rec.aiSummary.lowercase().contains(q) ||
-                rec.places.any { it.placeName.lowercase().contains(q) || it.address.lowercase().contains(q) } ||
-                rec.photos.any {
-                    it.placeLabel.lowercase().contains(q) ||
-                        it.displayName.lowercase().contains(q) ||
-                        it.aiCaption.lowercase().contains(q)
-                } ||
-                rec.activities.any {
-                    it.title.lowercase().contains(q) ||
-                        it.detail.lowercase().contains(q) ||
-                        it.fullText.lowercase().contains(q)
-                }
+            matchesFeedRecordQuery(rec, q)
         }
     }
 
@@ -132,7 +118,7 @@ fun FeedScreen(
                         onValueChange = { query = it },
                         placeholder = {
                             Text(
-                                "키워드 검색 또는 AI 질문 (예: 지난주 간 곳)",
+                                "통화 요약·장소·메모 검색 또는 AI 질문",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         },
@@ -328,6 +314,71 @@ fun FeedScreen(
                             }
                         }
 
+                        // 통화 녹음 AI 요약 미리보기 (검색어가 있으면 매칭된 통화 요약을 우선 노출)
+                        val normalizedQ = query.trim().lowercase()
+                        val summarizedCalls = remember(rec.activities, normalizedQ) {
+                            val allSummarized = rec.activities.filter {
+                                it.type == ActivityType.CALL && it.aiCallSummary.isNotBlank()
+                            }
+                            if (normalizedQ.isEmpty()) {
+                                allSummarized
+                            } else {
+                                allSummarized.sortedByDescending { call ->
+                                    call.aiCallSummary.lowercase().contains(normalizedQ) ||
+                                        call.title.lowercase().contains(normalizedQ)
+                                }
+                            }
+                        }
+                        if (summarizedCalls.isNotEmpty()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Text(
+                                        text = "통화 녹음 요약 (${summarizedCalls.size})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    summarizedCalls.take(3).forEach { call ->
+                                        val compactSummary = call.aiCallSummary
+                                            .replace(Regex("\\s+"), " ")
+                                            .trim()
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Default.Call,
+                                                contentDescription = "통화 요약",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text(
+                                                text = "${call.title}: $compactSummary",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
+                                    if (summarizedCalls.size > 3) {
+                                        Text(
+                                            text = "외 통화 요약 ${summarizedCalls.size - 3}건 더 보기",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         // 메모(간단 메모 + 구글 달력 일정) 표시
                         val noteItems = remember(rec.activities) {
                             rec.activities.filter { it.type == ActivityType.NOTE }
@@ -411,4 +462,35 @@ fun FeedScreen(
             }
         }
     }
+}
+
+/**
+ * 전체 기록(Feed) 검색어 매칭 함수.
+ * 통화 녹음 AI 요약(aiCallSummary), 일일 AI 브리핑(aiSummary), 장소·주변 상호, 사진 캡션, 문자·SNS·메모 본문을 모두 검색한다.
+ */
+internal fun matchesFeedRecordQuery(rec: DayRecord, normalizedQuery: String): Boolean {
+    val q = normalizedQuery.trim().lowercase()
+    if (q.isEmpty()) return true
+
+    return rec.dateKey.contains(q) ||
+        rec.quickNote.lowercase().contains(q) ||
+        rec.aiSummary.lowercase().contains(q) ||
+        rec.places.any {
+            it.placeName.lowercase().contains(q) ||
+                it.nearbyPoi.lowercase().contains(q) ||
+                it.cityName.lowercase().contains(q) ||
+                it.address.lowercase().contains(q)
+        } ||
+        rec.photos.any {
+            it.placeLabel.lowercase().contains(q) ||
+                it.nearbyPoi.lowercase().contains(q) ||
+                it.displayName.lowercase().contains(q) ||
+                it.aiCaption.lowercase().contains(q)
+        } ||
+        rec.activities.any {
+            it.title.lowercase().contains(q) ||
+                it.detail.lowercase().contains(q) ||
+                it.fullText.lowercase().contains(q) ||
+                it.aiCallSummary.lowercase().contains(q)
+        }
 }
