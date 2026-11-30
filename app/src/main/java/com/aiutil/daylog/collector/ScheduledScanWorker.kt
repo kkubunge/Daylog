@@ -89,14 +89,7 @@ class ScheduledScanWorker(
             maxDayBriefings = 60,
             updateUiProgress = true,
             onProgressText = { stageMsg ->
-                runCatching {
-                    setForeground(
-                        buildProgressForegroundInfo(
-                            "Daylog 예약 데이터 · AI 요약 저장 중",
-                            stageMsg,
-                        )
-                    )
-                }
+                updateProgressNotification("Daylog 예약 데이터 · AI 요약 저장 중", stageMsg)
             },
         )
 
@@ -147,6 +140,21 @@ class ScheduledScanWorker(
 
         postSummaryNotification("Daylog 예약 불러오기 완료", summaryMsg)
         return Result.success()
+    }
+
+    private fun updateProgressNotification(title: String, message: String) {
+        runCatching {
+            val mgr = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val notif = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_popup_sync)
+                .setContentTitle(title)
+                .setContentText(message)
+                .setOngoing(true)
+                .setSilent(true)
+                .setProgress(0, 0, true)
+                .build()
+            mgr.notify(PROGRESS_NOTIF_ID, notif)
+        }
     }
 
     private fun buildProgressForegroundInfo(title: String, message: String): ForegroundInfo {
