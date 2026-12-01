@@ -114,8 +114,8 @@ private enum class SettingsSubPage(
     ),
     BATCH_AND_HISTORY(
         group = SettingsGroup.DATA_AND_PLACES,
-        title = "과거 · 예약 불러오기",
-        description = "기간 선택 즉시 스캔 · 매일 자동 예약 · 성공 이력",
+        title = "과거 데이터 불러오기",
+        description = "직접 기간 지정 · 매일 자동 예약 · 기록 달력",
     ),
     PLACE_ALIASES(
         group = SettingsGroup.DATA_AND_PLACES,
@@ -336,6 +336,7 @@ fun SettingsSheet(
                             item(key = "sub_batch") {
                                 BatchScanSubPage(
                                     todayKey = todayKey,
+                                    settings = settings,
                                     batchStartKey = batchStartKey,
                                     batchEndKey = batchEndKey,
                                     isBatchScanning = isBatchScanning,
@@ -346,12 +347,6 @@ fun SettingsSheet(
                                     },
                                     onOpenRangePicker = { showRangePicker = true },
                                     onBatchScanRange = onBatchScanRange,
-                                )
-                            }
-                            item(key = "sub_sched") {
-                                ScheduledAutoScanCard(
-                                    todayKey = todayKey,
-                                    settings = settings,
                                     onUpdateSettings = onUpdateSettings,
                                     onRunScheduledScanNow = onRunScheduledScanNow,
                                 )
@@ -1231,6 +1226,7 @@ private fun SnsSettingsSubPage(
 @Composable
 private fun BatchScanSubPage(
     todayKey: String,
+    settings: DaylogSettings,
     batchStartKey: String,
     batchEndKey: String,
     isBatchScanning: Boolean,
@@ -1238,7 +1234,11 @@ private fun BatchScanSubPage(
     onSelectPreset: (startKey: String, endKey: String) -> Unit,
     onOpenRangePicker: () -> Unit,
     onBatchScanRange: (startDateKey: String, endDateKey: String) -> Unit,
+    onUpdateSettings: ((DaylogSettings) -> DaylogSettings) -> Unit,
+    onRunScheduledScanNow: () -> Unit,
 ) {
+    var scheduleMode by rememberSaveable { mutableStateOf(false) }
+
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(14.dp),
@@ -1247,114 +1247,145 @@ private fun BatchScanSubPage(
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("과거 날짜 상세 불러오기", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text(
-                text = "원하는 시작일·종료일을 직접 고르거나 빠른 기간을 선택해 한꺼번에 스캔합니다 (최대 180일).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text("과거 데이터 불러오기", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
 
-            val presets = remember(todayKey) {
-                listOf(
-                    "최근 7일" to (DateUtils.daysAgoKey(todayKey, 6) to todayKey),
-                    "최근 30일" to (DateUtils.daysAgoKey(todayKey, 29) to todayKey),
-                    "이번 달" to (DateUtils.startOfMonthKey(todayKey, 0) to todayKey),
-                    "지난 달" to (DateUtils.startOfMonthKey(todayKey, 1) to DateUtils.endOfMonthKey(todayKey, 1)),
-                    "최근 90일" to (DateUtils.daysAgoKey(todayKey, 89) to todayKey),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = !scheduleMode,
+                    onClick = { scheduleMode = false },
+                    label = { Text("지금 불러오기") },
+                )
+                FilterChip(
+                    selected = scheduleMode,
+                    onClick = { scheduleMode = true },
+                    label = {
+                        Text(if (settings.autoScanEnabled) "자동 예약 (켜짐)" else "자동 예약")
+                    },
                 )
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                presets.forEach { (label, range) ->
-                    val isSelected = batchStartKey == range.first && batchEndKey == range.second
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = { onSelectPreset(range.first, range.second) },
-                        label = { Text(label) },
+
+            HorizontalDivider()
+
+            if (!scheduleMode) {
+                Text(
+                    text = "기간을 골라 사진·통화(녹음 AI 요약 포함)·문자·달력을 한 번에 불러옵니다 (최대 180일).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                val presets = remember(todayKey) {
+                    listOf(
+                        "7일" to (DateUtils.daysAgoKey(todayKey, 6) to todayKey),
+                        "30일" to (DateUtils.daysAgoKey(todayKey, 29) to todayKey),
+                        "이번 달" to (DateUtils.startOfMonthKey(todayKey, 0) to todayKey),
+                        "지난 달" to (DateUtils.startOfMonthKey(todayKey, 1) to DateUtils.endOfMonthKey(todayKey, 1)),
+                        "90일" to (DateUtils.daysAgoKey(todayKey, 89) to todayKey),
                     )
                 }
-                FilterChip(
-                    selected = presets.none { it.second.first == batchStartKey && it.second.second == batchEndKey },
-                    onClick = onOpenRangePicker,
-                    label = { Text("직접 선택") },
-                )
-            }
-
-            val selectedDaysCount = remember(batchStartKey, batchEndKey) {
-                DateUtils.dateKeysBetween(batchStartKey, batchEndKey, maxDays = 180).size
-            }
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenRangePicker),
-            ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    presets.forEach { (label, range) ->
+                        val isSelected = batchStartKey == range.first && batchEndKey == range.second
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { onSelectPreset(range.first, range.second) },
+                            label = { Text(label) },
+                        )
+                    }
+                    FilterChip(
+                        selected = presets.none { it.second.first == batchStartKey && it.second.second == batchEndKey },
+                        onClick = onOpenRangePicker,
+                        label = { Text("직접") },
+                    )
+                }
+
+                val selectedDaysCount = remember(batchStartKey, batchEndKey) {
+                    DateUtils.dateKeysBetween(batchStartKey, batchEndKey, maxDays = 180).size
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenRangePicker),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.DateRange,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Column {
-                            Text(
-                                text = "$batchStartKey ~ $batchEndKey",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DateRange,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
                             )
-                            Text(
-                                text = "총 ${selectedDaysCount}일간 데이터 스캔 (눌러서 날짜 변경)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Column {
+                                Text(
+                                    text = "$batchStartKey ~ $batchEndKey",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "총 ${selectedDaysCount}일간 데이터 스캔 (눌러서 날짜 변경)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
+                        Text(
+                            text = "달력",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
-                    Text(
-                        text = "달력",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
                 }
-            }
 
-            Button(
-                onClick = { onBatchScanRange(batchStartKey, batchEndKey) },
-                enabled = !isBatchScanning && selectedDaysCount > 0,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                if (isBatchScanning) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = batchProgressLabel.ifBlank { "데이터 수집 및 통화 요약 저장 중..." },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                } else {
-                    Text("선택 기간 불러오기 (${selectedDaysCount}일 · 통화 요약 포함)")
+                Button(
+                    onClick = { onBatchScanRange(batchStartKey, batchEndKey) },
+                    enabled = !isBatchScanning && selectedDaysCount > 0,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (isBatchScanning) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = batchProgressLabel.ifBlank { "데이터 수집 및 통화 요약 저장 중..." },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Text("선택 기간 불러오기 (${selectedDaysCount}일)")
+                    }
                 }
+            } else {
+                ScheduledAutoScanCard(
+                    todayKey = todayKey,
+                    settings = settings,
+                    onUpdateSettings = onUpdateSettings,
+                    onRunScheduledScanNow = onRunScheduledScanNow,
+                    wrapInCard = false,
+                )
             }
         }
     }

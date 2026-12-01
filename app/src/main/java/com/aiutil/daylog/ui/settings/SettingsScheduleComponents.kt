@@ -24,33 +24,30 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,7 +69,8 @@ private val ScanSuccessGreen = Color(0xFF2E7D32)
 private val ScanFailedRed = Color(0xFFC62828)
 
 /**
- * 매일 정해진 시각에 과거 데이터를 지정 일수씩 백그라운드로 불러오는 예약 설정 카드.
+ * 매일 정해진 시각에 과거 데이터를 지정 일수씩 백그라운드로 불러오는 예약 설정 컨텐츠.
+ * [wrapInCard]가 false이면 상위 통합 카드 내부에 자연스럽게 임베드된다.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -81,23 +79,18 @@ fun ScheduledAutoScanCard(
     settings: DaylogSettings,
     onUpdateSettings: ((DaylogSettings) -> DaylogSettings) -> Unit,
     onRunScheduledScanNow: () -> Unit,
+    wrapInCard: Boolean = true,
 ) {
     var showTimePicker by remember { mutableStateOf(false) }
-    var showStartDatePicker by remember { mutableStateOf(false) }
     var showChunkDaysDialog by remember { mutableStateOf(false) }
 
     val nextWindow = remember(settings, todayKey) {
         ScheduledScanPlanner.computeNextWindow(settings, todayKey)
     }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    val content: @Composable () -> Unit = {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = if (wrapInCard) Modifier.padding(14.dp) else Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
@@ -107,15 +100,15 @@ fun ScheduledAutoScanCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "예약 백그라운드 불러오기",
+                        text = "매일 자동 예약",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
                         text = if (settings.autoScanEnabled) {
-                            "매일 ${formatKoreanHourMinute(settings.autoScanHour, settings.autoScanMinute)} 자동 실행"
+                            "매일 ${formatKoreanHourMinute(settings.autoScanHour, settings.autoScanMinute)} · ${settings.autoScanChunkDays}일씩 수집"
                         } else {
-                            "지정 시각에 과거 내역 자동 수집 (꺼짐)"
+                            "꺼짐 (켜면 지정한 시각마다 과거 데이터를 자동 수집합니다)"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -129,219 +122,186 @@ fun ScheduledAutoScanCard(
                 )
             }
 
-            HorizontalDivider()
+            if (settings.autoScanEnabled) {
+                HorizontalDivider()
 
-            // 1. 실행 시각 선택
-            Text("실행 시각", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showTimePicker = true },
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                // 1. 실행 시각 선택 (눌러서 시계 피커로 변경)
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showTimePicker = true },
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.AccessTime,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AccessTime,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "실행 시각: ${formatKoreanHourMinute(settings.autoScanHour, settings.autoScanMinute)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                         Text(
-                            text = formatKoreanHourMinute(settings.autoScanHour, settings.autoScanMinute),
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "변경",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    Text(
-                        text = "시각 변경",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
                 }
-            }
 
-            val timePresets = listOf(0 to 0, 2 to 0, 3 to 0, 4 to 0, 6 to 0)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                timePresets.forEach { (h, m) ->
-                    val selected = settings.autoScanHour == h && settings.autoScanMinute == m
-                    FilterChip(
-                        selected = selected,
-                        onClick = {
-                            onUpdateSettings { it.copy(autoScanHour = h, autoScanMinute = m) }
-                        },
-                        label = { Text(String.format(Locale.US, "%02d:%02d", h, m)) },
-                    )
-                }
-            }
-
-            // 2. 불러오기 시작 기준일 & 1회 일수
-            Text("시작 기준일 · 1회 일수", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val isTodayAnchor = settings.autoScanStartDateKey.isBlank()
-                FilterChip(
-                    selected = isTodayAnchor,
-                    onClick = {
-                        onUpdateSettings {
-                            it.copy(autoScanStartDateKey = "", autoScanCursorEndKey = "")
-                        }
-                    },
-                    label = { Text("실행일 기준") },
-                )
-                FilterChip(
-                    selected = !isTodayAnchor,
-                    onClick = { showStartDatePicker = true },
-                    leadingIcon = {
-                        Icon(Icons.Default.DateRange, contentDescription = null, modifier = Modifier.size(15.dp))
-                    },
-                    label = {
-                        Text(
-                            if (isTodayAnchor) "특정 날짜부터" else "${settings.autoScanStartDateKey}부터"
+                // 2. 1회 불러올 일수
+                Text("1회 불러올 일수", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                val chunkPresets = listOf(30, 60, 100, 180)
+                val isCustomChunk = settings.autoScanChunkDays !in chunkPresets
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    chunkPresets.forEach { days ->
+                        FilterChip(
+                            selected = settings.autoScanChunkDays == days,
+                            onClick = {
+                                onUpdateSettings {
+                                    it.copy(autoScanChunkDays = days, autoScanCursorEndKey = "")
+                                }
+                            },
+                            label = { Text("${days}일") },
                         )
-                    },
-                )
-            }
-
-            val chunkPresets = listOf(30, 60, 100, 180)
-            val isCustomChunk = settings.autoScanChunkDays !in chunkPresets
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                chunkPresets.forEach { days ->
+                    }
                     FilterChip(
-                        selected = settings.autoScanChunkDays == days,
-                        onClick = {
+                        selected = isCustomChunk,
+                        onClick = { showChunkDaysDialog = true },
+                        label = {
+                            Text(if (isCustomChunk) "직접 (${settings.autoScanChunkDays}일)" else "직접")
+                        },
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("매일 이어서 더 과거로 불러오기", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = if (settings.autoScanStepBackDaily) {
+                                "어제 구간 이전 ${settings.autoScanChunkDays}일을 차례로 수집"
+                            } else {
+                                "매일 최근 ${settings.autoScanChunkDays}일만 새로고침"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = settings.autoScanStepBackDaily,
+                        onCheckedChange = { stepBack ->
                             onUpdateSettings {
-                                it.copy(autoScanChunkDays = days, autoScanCursorEndKey = "")
+                                it.copy(
+                                    autoScanStepBackDaily = stepBack,
+                                    autoScanCursorEndKey = if (stepBack) it.autoScanCursorEndKey else "",
+                                )
                             }
                         },
-                        label = { Text("${days}일씩") },
                     )
                 }
-                FilterChip(
-                    selected = isCustomChunk,
-                    onClick = { showChunkDaysDialog = true },
-                    label = {
-                        Text(if (isCustomChunk) "직접 (${settings.autoScanChunkDays}일)" else "일수 직접 입력")
-                    },
-                )
-            }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("매일 이어서 더 과거로 불러오기", style = MaterialTheme.typography.bodySmall)
-                    Text(
-                        text = if (settings.autoScanStepBackDaily) {
-                            "예: 오늘 ${settings.autoScanChunkDays}일 → 내일 그 이전 ${settings.autoScanChunkDays}일"
-                        } else {
-                            "매일 동일한 기준 기간만 새로고침"
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("통화 · 일일 AI 요약 함께 실행", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = if (settings.geminiApiKey.isNotBlank()) {
+                                "수집된 통화 녹음과 일일 브리핑을 자동 요약"
+                            } else {
+                                "Gemini API 키 설정 시 자동 요약 실행"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = settings.autoScanAiSummary,
+                        onCheckedChange = { autoAi ->
+                            onUpdateSettings { it.copy(autoScanAiSummary = autoAi) }
                         },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(
-                    checked = settings.autoScanStepBackDaily,
-                    onCheckedChange = { stepBack ->
-                        onUpdateSettings {
-                            it.copy(
-                                autoScanStepBackDaily = stepBack,
-                                autoScanCursorEndKey = if (stepBack) it.autoScanCursorEndKey else "",
-                            )
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = "다음 구간: ${nextWindow.startDateKey} ~ ${nextWindow.endDateKey} (${nextWindow.dateKeys.size}일)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (settings.autoScanCursorEndKey.isNotBlank() || settings.autoScanStartDateKey.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    onUpdateSettings {
+                                        it.copy(autoScanStartDateKey = "", autoScanCursorEndKey = "")
+                                    }
+                                },
+                            ) {
+                                Text("초기화", style = MaterialTheme.typography.labelSmall)
+                            }
                         }
-                    },
-                )
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("불러올 때 AI 요약 자동 생성", style = MaterialTheme.typography.bodySmall)
-                    Text(
-                        text = if (settings.geminiApiKey.isNotBlank()) {
-                            "통화 녹음(Recordings/ixio · TPhoneCallRecords) 및 일일 브리핑 함께 요약"
-                        } else {
-                            "Gemini AI 설정에 API 키를 입력하면 통화·일일 요약이 함께 실행됩니다"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    }
                 }
-                Switch(
-                    checked = settings.autoScanAiSummary,
-                    onCheckedChange = { autoAi ->
-                        onUpdateSettings { it.copy(autoScanAiSummary = autoAi) }
-                    },
-                )
-            }
 
-            // 다음 예약 구간 안내
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = "다음 대상 구간: ${nextWindow.startDateKey} ~ ${nextWindow.endDateKey} (${nextWindow.dateKeys.size}일간)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
                 Button(
                     onClick = onRunScheduledScanNow,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("지금 백그라운드 실행")
-                }
-                if (settings.autoScanCursorEndKey.isNotBlank()) {
-                    OutlinedButton(
-                        onClick = {
-                            onUpdateSettings { it.copy(autoScanCursorEndKey = "") }
-                        },
-                    ) {
-                        Text("구간 리셋")
-                    }
+                    Text("지금 백그라운드 1회 실행")
                 }
             }
         }
+    }
+
+    if (wrapInCard) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            content()
+        }
+    } else {
+        content()
     }
 
     if (showTimePicker) {
@@ -375,39 +335,6 @@ fun ScheduledAutoScanCard(
                 TextButton(onClick = { showTimePicker = false }) { Text("취소") }
             },
         )
-    }
-
-    if (showStartDatePicker) {
-        val todayUtcMillis = remember(todayKey) { DateUtils.dateKeyToUtcMillis(todayKey) }
-        val initKey = settings.autoScanStartDateKey.ifBlank { todayKey }
-        val pickerState = rememberDatePickerState(
-            initialSelectedDateMillis = DateUtils.dateKeyToUtcMillis(initKey),
-            selectableDates = object : SelectableDates {
-                override fun isSelectableDate(utcTimeMillis: Long): Boolean = utcTimeMillis <= todayUtcMillis
-            },
-        )
-        DatePickerDialog(
-            onDismissRequest = { showStartDatePicker = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val ms = pickerState.selectedDateMillis
-                        if (ms != null) {
-                            val selected = DateUtils.utcMillisToDateKey(ms)
-                            onUpdateSettings {
-                                it.copy(autoScanStartDateKey = selected, autoScanCursorEndKey = "")
-                            }
-                        }
-                        showStartDatePicker = false
-                    },
-                ) { Text("적용") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showStartDatePicker = false }) { Text("취소") }
-            },
-        ) {
-            DatePicker(state = pickerState)
-        }
     }
 
     if (showChunkDaysDialog) {
@@ -469,6 +396,7 @@ fun ScanStatusCalendarCard(
     var viewYear by remember { mutableIntStateOf(initYm.first) }
     var viewMonth by remember { mutableIntStateOf(initYm.second) }
     var selectedDateKey by remember { mutableStateOf(todayKey) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
 
     val (leadingEmpty, monthKeys) = remember(viewYear, viewMonth) {
         DateUtils.monthGridDays(viewYear, viewMonth)
@@ -491,11 +419,39 @@ fun ScanStatusCalendarCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = "불러오기 성공 여부 달력",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "불러오기 기록 달력",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = if (scanLogsByDate.isEmpty()) {
+                            "아직 수집 기록이 없습니다"
+                        } else {
+                            "${viewMonth}월 성공 $successCount · 빈날 $emptyCount · 실패 $failedCount"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "접기" else "펼치기",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (!expanded) return@Column
+
+            HorizontalDivider()
 
             // 월 네비게이션 + 요약 카운트
             Row(
