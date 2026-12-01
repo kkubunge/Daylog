@@ -43,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -429,18 +430,24 @@ fun AppRoot(
         scope.launch {
             isAiBusy = true
             try {
-                val summary = App.gemini.summarizeCallRecording(
+                val result = App.gemini.summarizeCallRecordingWithDiagnostic(
                     context = context,
                     audioUri = item.audioUri,
                     callerTitle = item.title,
                     apiKey = settings.geminiApiKey,
                     callDetail = item.detail,
                 )
+                val summary = result.summary
                 if (summary != null) {
                     App.daylogs.updateCallAiSummary(item.dateKey, item.id, summary)
                     snackbarHostState.showSnackbar("${item.title} 통화 녹음을 요약했습니다.")
                 } else {
-                    snackbarHostState.showSnackbar("통화 녹음 요약에 실패했습니다. 네트워크 상태, 파일 접근 권한, API 키를 확인해 주세요.")
+                    val reason = result.errorMessage?.takeIf { it.isNotBlank() }
+                        ?: "네트워크 상태, 파일 접근 권한, API 키를 확인해 주세요."
+                    snackbarHostState.showSnackbar(
+                        message = "통화 녹음 요약 실패: $reason",
+                        duration = SnackbarDuration.Long,
+                    )
                 }
             } finally {
                 isAiBusy = false

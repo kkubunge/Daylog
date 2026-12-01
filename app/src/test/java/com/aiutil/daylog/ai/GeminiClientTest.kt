@@ -165,4 +165,33 @@ class GeminiClientTest {
         assertEquals(12L * 1024 * 1024, AUDIO_INLINE_MAX_BYTES)
         assertEquals(500L * 1024 * 1024, AUDIO_FILES_API_MAX_BYTES)
     }
+
+    @Test
+    fun `Gemini API 오류 본문과 예외를 사용자 안내용 문자열로 정확히 파싱한다`() {
+        val errJson = """
+            {
+              "error": {
+                "code": 403,
+                "message": "API key not valid. Please pass a valid API key.",
+                "status": "PERMISSION_DENIED"
+              }
+            }
+        """.trimIndent()
+        val parsed = parseGeminiApiError(403, errJson)
+        assertTrue(parsed.contains("HTTP 403"))
+        assertTrue(parsed.contains("PERMISSION_DENIED"))
+        assertTrue(parsed.contains("API key not valid"))
+
+        assertEquals("HTTP 500", parseGeminiApiError(500, "not-json"))
+        assertEquals(
+            "파일 접근 권한 거부",
+            describeNetworkOrIoException(SecurityException("denied")),
+        )
+        assertEquals(
+            "요청 시간 초과(timeout)",
+            describeNetworkOrIoException(java.net.SocketTimeoutException("timeout")),
+        )
+        val endpoints = resolveGeminiEndpoints("AQ.test_key_123")
+        assertTrue(endpoints.any { it.contains("aiplatform.googleapis.com") && it.contains("gemini-2.5-flash") })
+    }
 }
