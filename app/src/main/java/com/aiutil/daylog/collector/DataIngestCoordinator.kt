@@ -2,7 +2,10 @@ package com.aiutil.daylog.collector
 
 import android.content.Context
 import android.database.ContentObserver
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.CallLog
@@ -136,15 +139,43 @@ class DataIngestCoordinator(
         }
     }
 
+    private fun isUnmeteredWifiConnected(): Boolean {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        } else {
+            @Suppress("DEPRECATION")
+            val info = cm.activeNetworkInfo ?: return false
+            @Suppress("DEPRECATION")
+            info.isConnected && info.type == ConnectivityManager.TYPE_WIFI
+        }
+    }
+
+    private fun canRunAutoAi(
+        settings: com.aiutil.daylog.model.DaylogSettings,
+        isScheduled: Boolean,
+    ): Boolean {
+        if (settings.geminiApiKey.isBlank()) return false
+        val settingEnabled = if (isScheduled) settings.autoScanAiSummary else settings.autoAiOnDataLoad
+        if (!settingEnabled) return false
+        return !settings.autoAiWifiOnly || isUnmeteredWifiConnected()
+    }
+
     /**
-     * 단일 날짜를 수집·저장하면서 매칭된 통화 녹음 AI 요약, 미분류 장소 상호, 일일 브리핑까지 함께 저장한다.
+     * 단일 날짜를 빠르게 수집·저장한다.
+     * 무거운 AI 요약·장소 추정은 설정('불러오기 시 AI 자동 요약' + Wi-Fi 조건)이 켜진 경우에만 백그라운드로 비동기 수행해
+     * 화면 로딩 지연과 모바일 데이터 과다 소모를 막는다.
      */
     suspend fun ingestSingleDate(
         dateKey: String,
         regeocodeGps: Boolean = false,
         summarizeDayBriefing: Boolean = true,
     ): Pair<DayRecord, Int> {
-        _progress.value = IngestProgress(isBusy = true, stageLabel = "${DateUtils.formatShortKoreanDate(dateKey)} 데이터 수집 중...")
+        _progress.value = IngestProgress(isBusy = true, stageLabel = "${DateUtils.formatShortKoreanDate(dateKey)} 불러오는 중...")
+        val updated: DayRecord
         try {
             val settings = settingsStore.settings.value
             if (regeocodeGps) {
@@ -152,21 +183,34 @@ class DataIngestCoordinator(
                 collector.regeocodeGpsVisitsForDate(dateKey)
             }
             val existing = daylogStore.getRecord(dateKey)
-            val updated = collector.collectDate(dateKey, existing, settings)
+            updated = collector.collectDate(dateKey, existing, settings)
             daylogStore.upsertRecord(updated)
 
-            var summarizedCalls = 0
-            val apiKey = settings.geminiApiKey.trim()
-            if (apiKey.isNotEmpty()) {
-                // 1) 통화 녹음이 있으면 저장 직후 즉시 요약하여 검색 가능 상태로 만든다
-                summarizedCalls = summarizeCallsForRecordsLocked(
+            scanHistoryStore.recordScanResults(
+                listOf(
+                    ScheduledScanPlanner.toDateScanLog(
+                        record = updated,
+                        scannedAtMs = System.currentTimeMillis(),
+                        isScheduled = false,
+                    )
+                )
+            )
+        } finally {
+            _progress.value = IngestProgress()
+        }
+
+        // 설정이 허용된 경우에만 백그라운드로 AI 요약 보강 (화면 스피너 블로킹·불필요 데이터 소모 방지)
+        val latestSettings = settingsStore.settings.value
+        val apiKey = latestSettings.geminiApiKey.trim()
+        if (canRunAutoAi(latestSettings, isScheduled = false)) {
+            appScope.launch {
+                val (summarizedCalls, _) = summarizeCallsForRecordsLocked(
                     records = listOf(updated),
                     apiKey = apiKey,
-                    updateUiProgress = true,
-                ).first
-
-                // 2) 미분류 방문 장소 주변 상호 보강
-                val missingPoiVisits = updated.places.filter { it.nearbyPoi.isBlank() }.take(4)
+                    maxCalls = 5,
+                    updateUiProgress = false,
+                )
+                val missingPoiVisits = updated.places.filter { it.nearbyPoi.isBlank() }.take(2)
                 for (visit in missingPoiVisits) {
                     val res = gemini.inferPlaceCategoryAndPoi(
                         visit = visit,
@@ -177,10 +221,8 @@ class DataIngestCoordinator(
                         daylogStore.updatePlaceClassification(dateKey, visit.id, res.first, res.second)
                     }
                 }
-
-                // 3) 일자별 AI 브리핑 자동 생성 옵션이 켜져 있으면 최신 데이터 기준으로 반영
                 val latest = daylogStore.getRecord(dateKey) ?: updated
-                if (summarizeDayBriefing && settings.autoScanAiSummary && latest.hasAnyData &&
+                if (summarizeDayBriefing && latestSettings.autoScanAiSummary && latest.hasAnyData &&
                     (latest.aiSummary.isBlank() || summarizedCalls > 0)
                 ) {
                     val daySummary = gemini.summarizeDayFacts(latest, apiKey)
@@ -189,21 +231,8 @@ class DataIngestCoordinator(
                     }
                 }
             }
-
-            val finalRecord = daylogStore.getRecord(dateKey) ?: updated
-            scanHistoryStore.recordScanResults(
-                listOf(
-                    ScheduledScanPlanner.toDateScanLog(
-                        record = finalRecord,
-                        scannedAtMs = System.currentTimeMillis(),
-                        isScheduled = false,
-                    )
-                )
-            )
-            return finalRecord to summarizedCalls
-        } finally {
-            _progress.value = IngestProgress()
         }
+        return updated to 0
     }
 
     /**
@@ -223,8 +252,8 @@ class DataIngestCoordinator(
         }
         val settings = settingsStore.settings.value
         val apiKey = settings.geminiApiKey.trim()
-        val hasApiKey = apiKey.isNotEmpty()
-        val shouldSummarizeDays = hasApiKey && summarizeDayBriefing && settings.autoScanAiSummary
+        val allowAutoAi = canRunAutoAi(settings, isScheduled = isScheduled)
+        val shouldSummarizeDays = allowAutoAi && summarizeDayBriefing && settings.autoScanAiSummary
 
         var successDays = 0
         var dataDays = 0
@@ -262,12 +291,14 @@ class DataIngestCoordinator(
                     if (nonEmpty.isNotEmpty()) {
                         daylogStore.upsertAll(nonEmpty)
 
-                        // 통화 녹음 요약은 페이지를 볼 때가 아니라 데이터를 저장할 때 즉시 수행해 검색 가능하게 보장
+                        // 설정된 자동 AI 및 Wi-Fi 조건을 충족할 때만 통화 녹음을 일괄 요약 (최대 건수 제한으로 과다 트래픽 방지)
                         var callsUpdatedDates = emptySet<String>()
-                        if (hasApiKey) {
+                        val callBudget = if (isScheduled) 15 else 10
+                        if (allowAutoAi && summarizedCalls < callBudget) {
                             val (doneCount, touchedDates) = summarizeCallsForRecordsLocked(
                                 records = nonEmpty,
                                 apiKey = apiKey,
+                                maxCalls = callBudget - summarizedCalls,
                                 updateUiProgress = updateUiProgress,
                                 onProgressText = onProgressText,
                             )
@@ -362,14 +393,15 @@ class DataIngestCoordinator(
      * 1) 녹음 매칭(audioUri)이 비어 있던 과거 통화가 있으면 녹음 파일을 다시 매칭하고,
      * 2) 아직 요약되지 않은 모든 통화 녹음(aiCallSummary.isBlank)을 백그라운드에서 요약·저장한다.
      */
-    fun launchCatchUpForSavedRecords() {
+    fun launchCatchUpForSavedRecords(force: Boolean = false) {
         if (backgroundCatchUpJob?.isActive == true) return
         backgroundCatchUpJob = appScope.launch {
             val settings = settingsStore.settings.value
             val apiKey = settings.geminiApiKey.trim()
             if (apiKey.isEmpty()) return@launch
+            if (!force && !canRunAutoAi(settings, isScheduled = false)) return@launch
 
-            // 1단계: 기존 저장된 날짜 중 통화는 있으나 녹음 URI가 비어 있는 날짜가 있으면 재매칭 시도
+            // 1단계: 기존 저장된 날짜 중 통화는 있으나 녹음 URI가 비어 있는 최근 날짜만 재매칭 시도
             if (settings.collectCalls && settings.matchCallRecordings &&
                 (collector.hasAudioPermission() || settings.customRecordingTreeUri.isNotBlank()) &&
                 collector.hasCallLogPermission()
@@ -381,7 +413,7 @@ class DataIngestCoordinator(
                         }
                     }
                     .map { it.dateKey }
-                    .take(60)
+                    .take(15)
                 if (datesMissingAudio.isNotEmpty()) {
                     for (chunk in datesMissingAudio.chunked(15)) {
                         runCatching {
@@ -401,7 +433,7 @@ class DataIngestCoordinator(
                 }
             }
 
-            // 2단계: 저장소 내 모든 미요약 통화 녹음을 백그라운드로 요약해 검색 인덱스에 반영
+            // 2단계: 미요약 통화 녹음 백그라운드 요약 (1회 최대 5건으로 과다 데이터 소모 방지)
             val pendingRecords = daylogStore.records.value.filter { rec ->
                 rec.activities.any {
                     it.type == ActivityType.CALL &&
@@ -414,6 +446,7 @@ class DataIngestCoordinator(
                 val (_, touchedDates) = summarizeCallsForRecordsLocked(
                     records = pendingRecords,
                     apiKey = apiKey,
+                    maxCalls = 5,
                     updateUiProgress = false,
                 )
                 if (touchedDates.isNotEmpty()) {
@@ -437,6 +470,7 @@ class DataIngestCoordinator(
     private suspend fun summarizeCallsForRecordsLocked(
         records: List<DayRecord>,
         apiKey: String,
+        maxCalls: Int = 10,
         updateUiProgress: Boolean,
         onProgressText: ((String) -> Unit)? = null,
     ): Pair<Int, Set<String>> = summarizeMutex.withLock {
@@ -467,7 +501,7 @@ class DataIngestCoordinator(
                 context = appContext,
                 records = latestSnapshots,
                 apiKey = apiKey,
-                maxCalls = Int.MAX_VALUE,
+                maxCalls = maxCalls,
                 skipActivityIds = failedCallIdsInSession.toSet(),
                 onProgress = { completed, total, caller ->
                     val label = if (caller.isNotBlank()) {

@@ -48,7 +48,9 @@ class App : Application() {
             gemini = gemini,
         )
         ingest.ensureRealtimeObserversRegistered()
-        ingest.launchCatchUpForSavedRecords()
+        if (settings.settings.value.autoLoadOnLaunch) {
+            ingest.launchCatchUpForSavedRecords()
+        }
         updater = AppUpdater(applicationContext)
         ScheduledScanScheduler.syncSchedule(this, settings.settings.value)
         if (settings.settings.value.autoCheckUpdateOnLaunch) {

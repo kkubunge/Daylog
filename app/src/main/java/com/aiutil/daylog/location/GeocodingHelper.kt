@@ -8,6 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
@@ -27,6 +29,7 @@ import kotlin.coroutines.resume
  */
 class GeocodingHelper(private val context: Context) {
 
+    @Serializable
     data class GeoLabel(
         val cityName: String,
         val placeName: String,
@@ -35,23 +38,49 @@ class GeocodingHelper(private val context: Context) {
         val address: String,
     )
 
-    private val cache = ConcurrentHashMap<String, GeoLabel>()
+    private val prefs = context.getSharedPreferences("daylog_geocache_v1", Context.MODE_PRIVATE)
+    private val cache = ConcurrentHashMap<String, GeoLabel>().apply {
+        runCatching {
+            val raw = prefs.getString(PREF_CACHE_KEY, null)
+            if (!raw.isNullOrBlank()) {
+                val decoded = json.decodeFromString<Map<String, GeoLabel>>(raw)
+                putAll(decoded)
+            }
+        }
+    }
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(3, TimeUnit.SECONDS)
         .build()
 
     fun clearCache() {
         cache.clear()
+        runCatching { prefs.edit().remove(PREF_CACHE_KEY).apply() }
     }
 
-    suspend fun reverseGeocode(latitude: Double, longitude: Double): GeoLabel {
+    private fun persistCacheEntry(key: String, value: GeoLabel) {
+        cache[key] = value
+        runCatching {
+            val snapshot = if (cache.size > MAX_PERSISTED_ENTRIES) {
+                cache.entries.take(MAX_PERSISTED_ENTRIES).associate { it.key to it.value }
+            } else {
+                cache.toMap()
+            }
+            prefs.edit().putString(PREF_CACHE_KEY, json.encodeToString(snapshot)).apply()
+        }
+    }
+
+    suspend fun reverseGeocode(
+        latitude: Double,
+        longitude: Double,
+        useNetworkPoi: Boolean = true,
+    ): GeoLabel {
         val key = String.format(Locale.US, "%.4f,%.4f", latitude, longitude)
         cache[key]?.let { return it }
 
-        // 1. Android 내장 Geocoder로 한국어 도시/주소 조회
+        // 1. Android 내장 Geocoder로 한국어 도시/주소 조회 (가장 빠르고 가벼움)
         val addressObj = if (Geocoder.isPresent()) {
-            withTimeoutOrNull(3500L) { fetchFirstAddress(latitude, longitude) }
+            withTimeoutOrNull(2500L) { fetchFirstAddress(latitude, longitude) }
         } else {
             null
         }
@@ -67,14 +96,19 @@ class GeocodingHelper(private val context: Context) {
             )
         }
 
+        if (!useNetworkPoi && base.address.isNotBlank()) {
+            persistCacheEntry(key, base)
+            return base
+        }
+
         // 2. Overpass API로 반경 90m 이내 건물/단지(bounds 포함) 및 실제 초근접 상호·시설(POI) 검색
-        val overpassPoi = withTimeoutOrNull(3500L) {
+        val overpassPoi = withTimeoutOrNull(2800L) {
             fetchNearestOverpassPoi(latitude, longitude)
         }
 
-        // 3. Overpass에서 못 찾은 경우 Nominatim reverse 보조 조회
-        val osmReverse = if (overpassPoi == null) {
-            withTimeoutOrNull(2500L) { fetchOsmNominatim(latitude, longitude) }
+        // 3. 내장 Geocoder마저 비어있을 때만 Nominatim 보조 호출 (불필요한 외부 트래픽 절감)
+        val osmReverse = if (overpassPoi == null && base.address.isBlank()) {
+            withTimeoutOrNull(2200L) { fetchOsmNominatim(latitude, longitude) }
         } else {
             null
         }
@@ -99,7 +133,9 @@ class GeocodingHelper(private val context: Context) {
             osmCategoryHint = mergedCategoryHint,
             address = base.address.ifBlank { osmReverse?.displayName.orEmpty() },
         )
-        cache[key] = merged
+        if (merged.address.isNotBlank() || merged.nearbyPoi.isNotBlank()) {
+            persistCacheEntry(key, merged)
+        }
         return merged
     }
 
@@ -250,6 +286,8 @@ class GeocodingHelper(private val context: Context) {
     }
 
     companion object {
+        private const val PREF_CACHE_KEY = "entries_json_v1"
+        private const val MAX_PERSISTED_ENTRIES = 400
         private val json = Json { ignoreUnknownKeys = true }
 
         internal fun simplifyCityName(raw: String): String {

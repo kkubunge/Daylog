@@ -142,7 +142,22 @@ class LocationTrackerService : Service() {
         val dateKey = DateUtils.dateKeyFromMs(ts)
 
         serviceScope.launch {
-            val geo = App.geocoder.reverseGeocode(location.latitude, location.longitude)
+            val todayLast = App.locationVisits.visitsForDate(dateKey).lastOrNull()
+            val canReuseLastGeo = todayLast != null &&
+                todayLast.placeName.isNotBlank() &&
+                todayLast.address.isNotBlank() &&
+                GeoUtils.distanceMeters(todayLast.latitude, todayLast.longitude, location.latitude, location.longitude) <= 80.0
+            val geo = if (canReuseLastGeo && todayLast != null) {
+                GeocodingHelper.GeoLabel(
+                    cityName = todayLast.cityName,
+                    placeName = todayLast.placeName,
+                    nearbyPoi = todayLast.nearbyPoi,
+                    osmCategoryHint = "",
+                    address = todayLast.address,
+                )
+            } else {
+                App.geocoder.reverseGeocode(location.latitude, location.longitude)
+            }
             val updatedVisits = App.locationVisits.recordLocationSample(
                 dateKey = dateKey,
                 timestampMs = ts,

@@ -168,7 +168,7 @@ fun AppRoot(
                 )
             }
             App.settings.update { it.copy(customRecordingTreeUri = treeUri.toString()) }
-            App.ingest.launchCatchUpForSavedRecords()
+            App.ingest.launchCatchUpForSavedRecords(force = true)
             scope.launch {
                 snackbarHostState.showSnackbar("통화 녹음 폴더를 연결했습니다. 저장된 통화 녹음 매칭 및 AI 요약을 자동 진행합니다.")
             }
@@ -208,13 +208,12 @@ fun AppRoot(
 
     fun selectAndLoadDate(dateKey: String) {
         selectedDateKey = dateKey
-        // 이미 수집·저장된 과거 날짜는 페이지를 볼 때 재스캔/요약하지 않고 즉시 표시하며,
-        // 아직 한 번도 수집된 적 없는 날짜이거나 오늘 날짜 최초 진입일 때만 수집·저장(+통화 요약)을 수행한다.
+        if (!settings.autoLoadOnDateSelect) return
+        // 설정에서 날짜 선택 시 자동 불러오기가 켜진 경우에만 미조회 날짜를 수집·저장한다.
         val neverScanned = dateKey !in autoScannedDates &&
             recordsByDate[dateKey] == null &&
             scanLogsByDate[dateKey] == null
-        val isInitialToday = dateKey == todayKey && todayKey !in autoScannedDates
-        if (neverScanned || isInitialToday) {
+        if (neverScanned) {
             scanDate(dateKey, showToast = false)
         }
     }
@@ -460,9 +459,9 @@ fun AppRoot(
         }
     }
 
-    // 앱 진입 또는 권한 획득 시 오늘 날짜 자동 조회
-    LaunchedEffect(permissionStatus.anyDataGranted, todayKey) {
-        if (permissionStatus.anyDataGranted && todayKey !in autoScannedDates) {
+    // 앱 진입 시 '앱 실행 시 자동 불러오기' 설정이 켜져 있을 때만 오늘 날짜 자동 조회
+    LaunchedEffect(settings.autoLoadOnLaunch, permissionStatus.anyDataGranted, todayKey) {
+        if (settings.autoLoadOnLaunch && permissionStatus.anyDataGranted && todayKey !in autoScannedDates) {
             scanDate(todayKey, showToast = false)
         }
     }

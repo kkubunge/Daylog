@@ -104,6 +104,11 @@ private enum class SettingsSubPage(
         title = "GPS 설정",
         description = "백그라운드 자동 기록 · 확인 주기 · 체류 시간 기준",
     ),
+    AUTO_LOAD(
+        group = SettingsGroup.AUTO_RECORD,
+        title = "자동 불러오기 · 데이터 절약",
+        description = "앱 실행·날짜 선택 자동 조회 및 Wi-Fi AI 절약",
+    ),
     COLLECTION_ITEMS(
         group = SettingsGroup.DATA_AND_PLACES,
         title = "수집 항목 설정",
@@ -298,6 +303,15 @@ fun SettingsSheet(
                                     onUpdateSettings = onUpdateSettings,
                                     onShowCustomStayDialog = { showCustomStayDialog = true },
                                     onCheckInNow = onCheckInNow,
+                                )
+                            }
+                        }
+
+                        SettingsSubPage.AUTO_LOAD -> {
+                            item(key = "sub_autoload") {
+                                AutoLoadSettingsSubPage(
+                                    settings = settings,
+                                    onUpdateSettings = onUpdateSettings,
                                 )
                             }
                         }
@@ -627,6 +641,16 @@ private fun buildSubPageSummary(
             "$status · 체류 ${settings.stayThresholdMin}분"
         }
 
+        SettingsSubPage.AUTO_LOAD -> {
+            val autoBits = listOf(
+                if (settings.autoLoadOnLaunch) "실행" else null,
+                if (settings.autoLoadOnDateSelect) "선택" else null,
+            ).filterNotNull()
+            val loadLabel = if (autoBits.isEmpty()) "수동" else "자동(${autoBits.joinToString("·")})"
+            val aiLabel = if (!settings.autoAiOnDataLoad) "AI 수동" else if (settings.autoAiWifiOnly) "AI Wi-Fi" else "AI 항상"
+            "$loadLabel · $aiLabel"
+        }
+
         SettingsSubPage.COLLECTION_ITEMS -> {
             val enabledCount = listOf(
                 settings.collectPhotos,
@@ -914,6 +938,62 @@ private fun GpsTrackingSubPage(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("현재 위치 지금 기록")
             }
+        }
+    }
+}
+
+@Composable
+private fun AutoLoadSettingsSubPage(
+    settings: DaylogSettings,
+    onUpdateSettings: ((DaylogSettings) -> DaylogSettings) -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("자동 불러오기", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(
+                text = "자동 불러오기를 끄면 앱 실행이나 날짜 이동 시 저장된 기록만 즉시 열리고, 필요할 때 상단 새로고침 버튼으로 불러옵니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            SettingSwitchRow(
+                title = "앱 실행 시 오늘 날짜 자동 불러오기",
+                checked = settings.autoLoadOnLaunch,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(autoLoadOnLaunch = v) } },
+            )
+            SettingSwitchRow(
+                title = "날짜 선택 시 미조회 날짜 자동 불러오기",
+                checked = settings.autoLoadOnDateSelect,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(autoLoadOnDateSelect = v) } },
+            )
+
+            HorizontalDivider()
+
+            Text("데이터 절약 · AI 자동 실행", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(
+                text = "통화 녹음 오디오 업로드와 AI 요약은 모바일 데이터를 많이 사용할 수 있어, 직접 눌렀을 때만 실행하거나 Wi-Fi 전용으로 제한할 수 있습니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            SettingSwitchRow(
+                title = "불러오기 시 AI 자동 요약 (통화·장소·브리핑)",
+                checked = settings.autoAiOnDataLoad,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(autoAiOnDataLoad = v) } },
+            )
+            SettingSwitchRow(
+                title = "Wi-Fi 연결 시에만 AI 자동 실행 (데이터 절약)",
+                checked = settings.autoAiWifiOnly,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(autoAiWifiOnly = v) } },
+            )
         }
     }
 }

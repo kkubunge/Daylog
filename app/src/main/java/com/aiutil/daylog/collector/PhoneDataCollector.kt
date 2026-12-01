@@ -44,6 +44,11 @@ class PhoneDataCollector(
     private val geocoder: GeocodingHelper,
 ) {
 
+    private val recordingCacheLock = Any()
+    private var cachedRecordings: List<AudioRecordingInfo> = emptyList()
+    private var cachedRecordingAtMs: Long = 0L
+    private var cachedRecordingTreeUri: String = ""
+
     fun hasPhotoPermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
@@ -115,6 +120,22 @@ class PhoneDataCollector(
 
         val contactCache = mutableMapOf<String, String>()
         val aliases = locationVisitStore.aliases.value
+        val existingPhotosByUri = buildMap {
+            targetSet.forEach { key ->
+                existingMap[key]?.photos.orEmpty().forEach { ph ->
+                    put(ph.uri, ph)
+                }
+            }
+        }
+        val existingCallAudioById = buildMap {
+            targetSet.forEach { key ->
+                existingMap[key]?.activities.orEmpty().forEach { act ->
+                    if (act.type == ActivityType.CALL && act.audioUri.isNotBlank()) {
+                        put(act.id, act)
+                    }
+                }
+            }
+        }
 
         val photosMap = if (settings.collectPhotos && hasPhotoPermission()) {
             queryPhotos(
@@ -123,23 +144,23 @@ class PhoneDataCollector(
                 targetKeys = targetSet,
                 excludeScreenshots = settings.excludeScreenshots,
                 extractGps = settings.extractPhotoGps,
-                maxExifReads = (targetSet.size * 15).coerceIn(MAX_EXIF_READ_PER_SCAN, 450),
+                maxExifReads = (targetSet.size * 12).coerceIn(40, 240),
                 aliases = aliases,
+                existingPhotosByUri = existingPhotosByUri,
             )
         } else {
             emptyMap()
         }
 
-        val canQueryRecordings = settings.collectCalls && settings.matchCallRecordings &&
-            (hasAudioPermission() || settings.customRecordingTreeUri.isNotBlank())
-        val callRecordings = if (canQueryRecordings) {
-            queryCallRecordings(startMs, endMs, settings)
-        } else {
-            emptyList()
-        }
-
         val callsMap = if (settings.collectCalls && hasCallLogPermission()) {
-            queryCallLogs(startMs, endMs, targetSet, contactCache, callRecordings)
+            queryCallLogsOptimized(
+                startMs = startMs,
+                endMs = endMs,
+                targetKeys = targetSet,
+                contactCache = contactCache,
+                settings = settings,
+                existingCallById = existingCallAudioById,
+            )
         } else {
             emptyMap()
         }
@@ -369,6 +390,7 @@ class PhoneDataCollector(
         extractGps: Boolean,
         maxExifReads: Int = MAX_EXIF_READ_PER_SCAN,
         aliases: List<com.aiutil.daylog.model.SavedPlaceAlias> = emptyList(),
+        existingPhotosByUri: Map<String, DayPhoto> = emptyMap(),
     ): Map<String, List<DayPhoto>> {
         val result = mutableMapOf<String, MutableList<DayPhoto>>()
         val projection = arrayOf(
@@ -390,6 +412,7 @@ class PhoneDataCollector(
 
         val canReadExifLocation = extractGps && hasMediaLocationPermission()
         var exifAnalyzedCount = 0
+        var lastGeoSpot: Triple<Double, Double, GeocodingHelper.GeoLabel>? = null
 
         runCatching {
             context.contentResolver.query(
@@ -431,6 +454,20 @@ class PhoneDataCollector(
                         MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                         id,
                     )
+                    val uriStr = uri.toString()
+
+                    // 이미 기존 기록에 좌표/위치 정보가 저장된 사진은 EXIF 오픈·네트워크 역지오코딩을 생략
+                    val existing = existingPhotosByUri[uriStr]
+                    if (existing != null && (existing.latitude == null || existing.placeLabel.isNotBlank())) {
+                        result.getOrPut(dateKey) { mutableListOf() }.add(
+                            existing.copy(
+                                width = if (existing.width > 0) existing.width else width,
+                                height = if (existing.height > 0) existing.height else height,
+                                sizeBytes = if (existing.sizeBytes > 0L) existing.sizeBytes else sizeBytes,
+                            )
+                        )
+                        continue
+                    }
 
                     var lat: Double? = null
                     var lng: Double? = null
@@ -446,8 +483,17 @@ class PhoneDataCollector(
                         if (latLng != null) {
                             lat = latLng.first
                             lng = latLng.second
-                            val geo = geocoder.reverseGeocode(lat, lng)
                             val matchedAlias = PlaceVisitEngine.resolveAlias(lat, lng, aliases)
+                            val prevSpot = lastGeoSpot
+                            val geo = when {
+                                // 등록된 별칭 반경이면 외부 POI 검색 없이 내장 주소만 조회
+                                matchedAlias != null -> geocoder.reverseGeocode(lat, lng, useNetworkPoi = false)
+                                // 직전 사진과 80m 이내 같은 장소면 외부 네트워크 재호출 없이 결과 재사용
+                                prevSpot != null && GeoUtils.distanceMeters(prevSpot.first, prevSpot.second, lat, lng) <= 80.0 -> prevSpot.third
+                                else -> geocoder.reverseGeocode(lat, lng, useNetworkPoi = true).also {
+                                    lastGeoSpot = Triple(lat, lng, it)
+                                }
+                            }
                             cityName = geo.cityName
                             placeLabel = matchedAlias?.name ?: geo.placeName
                             nearbyPoi = if (matchedAlias != null) "" else geo.nearbyPoi
@@ -458,7 +504,7 @@ class PhoneDataCollector(
 
                     result.getOrPut(dateKey) { mutableListOf() }.add(
                         DayPhoto(
-                            uri = uri.toString(),
+                            uri = uriStr,
                             displayName = displayName,
                             folderName = folderName,
                             dateTakenMs = effectiveMs,
@@ -518,25 +564,41 @@ class PhoneDataCollector(
         endMs: Long,
         settings: DaylogSettings,
     ): List<AudioRecordingInfo> {
-        val list = mutableListOf<AudioRecordingInfo>()
-        val seenPaths = mutableSetOf<String>()
-        val seenNameSignatures = mutableSetOf<String>()
+        val now = System.currentTimeMillis()
+        val fullIndex = synchronized(recordingCacheLock) {
+            val isFresh = (now - cachedRecordingAtMs) <= RECORDING_CACHE_TTL_MS &&
+                cachedRecordingTreeUri == settings.customRecordingTreeUri &&
+                cachedRecordings.isNotEmpty()
+            if (isFresh) {
+                cachedRecordings
+            } else {
+                val list = mutableListOf<AudioRecordingInfo>()
+                val seenPaths = mutableSetOf<String>()
+                val seenNameSignatures = mutableSetOf<String>()
+                val wideStart = 0L
+                val wideEnd = now + 86_400_000L
 
-        if (hasAudioPermission()) {
-            queryMediaStoreAudioRecordings(startMs, endMs, seenPaths, seenNameSignatures, list)
-            queryMediaStoreFileRecordings(startMs, endMs, seenPaths, seenNameSignatures, list)
-            scanStandardRecordingDirectories(startMs, endMs, seenPaths, seenNameSignatures, list)
+                if (hasAudioPermission()) {
+                    queryMediaStoreAudioRecordings(wideStart, wideEnd, seenPaths, seenNameSignatures, list)
+                    queryMediaStoreFileRecordings(wideStart, wideEnd, seenPaths, seenNameSignatures, list)
+                    scanStandardRecordingDirectories(wideStart, wideEnd, seenPaths, seenNameSignatures, list)
+                }
+                if (settings.customRecordingTreeUri.isNotBlank()) {
+                    scanCustomSafRecordingTree(
+                        treeUriStr = settings.customRecordingTreeUri,
+                        startMs = wideStart,
+                        endMs = wideEnd,
+                        seenNameSignatures = seenNameSignatures,
+                        out = list,
+                    )
+                }
+                cachedRecordings = list
+                cachedRecordingAtMs = now
+                cachedRecordingTreeUri = settings.customRecordingTreeUri
+                list
+            }
         }
-        if (settings.customRecordingTreeUri.isNotBlank()) {
-            scanCustomSafRecordingTree(
-                treeUriStr = settings.customRecordingTreeUri,
-                startMs = startMs,
-                endMs = endMs,
-                seenNameSignatures = seenNameSignatures,
-                out = list,
-            )
-        }
-        return list
+        return fullIndex.filter { rec -> isRecordingInTimeWindow(rec, startMs, endMs) }
     }
 
     private fun queryMediaStoreAudioRecordings(
@@ -890,12 +952,13 @@ class PhoneDataCollector(
         walkSafFolder(rootDocId, "", 0)
     }
 
-    private fun queryCallLogs(
+    private fun queryCallLogsOptimized(
         startMs: Long,
         endMs: Long,
         targetKeys: Set<String>,
         contactCache: MutableMap<String, String>,
-        recordings: List<AudioRecordingInfo>,
+        settings: DaylogSettings,
+        existingCallById: Map<String, ActivityItem>,
     ): Map<String, List<ActivityItem>> {
         val result = mutableMapOf<String, MutableList<ActivityItem>>()
         val loadedRows = mutableListOf<RawCallLogRow>()
@@ -961,9 +1024,22 @@ class PhoneDataCollector(
             }
         }
 
-        val matchedMap = if (recordings.isNotEmpty() && loadedRows.isNotEmpty()) {
+        if (loadedRows.isEmpty()) return emptyMap()
+
+        val canQueryRecordings = settings.matchCallRecordings &&
+            (hasAudioPermission() || settings.customRecordingTreeUri.isNotBlank())
+        val unmappedConnectedCalls = loadedRows.filter { row ->
+            row.durationSec > 0L && existingCallById[row.activityId]?.audioUri.isNullOrBlank()
+        }
+        val recordings = if (canQueryRecordings && unmappedConnectedCalls.isNotEmpty()) {
+            queryCallRecordings(startMs, endMs, settings)
+        } else {
+            emptyList()
+        }
+
+        val matchedMap = if (recordings.isNotEmpty() && unmappedConnectedCalls.isNotEmpty()) {
             matchCallsToRecordings(
-                calls = loadedRows.map { row ->
+                calls = unmappedConnectedCalls.map { row ->
                     CallMatchCandidate(
                         callKey = row.activityId,
                         callStartMs = row.dateMs,
@@ -979,17 +1055,21 @@ class PhoneDataCollector(
         }
 
         for (row in loadedRows) {
+            val prevCall = existingCallById[row.activityId]
             val matchedRec = matchedMap[row.activityId]
-            val matchedAudioUri = matchedRec?.uri.orEmpty()
-            val detail = buildString {
-                append(row.typeLabel)
-                if (row.durationSec > 0L) {
-                    append(" · ")
-                    append(DateUtils.formatDurationKorean(row.durationSec))
-                }
-                if (matchedRec != null && matchedAudioUri.isNotBlank()) {
-                    append(" · ")
-                    append(resolveRecordingSourceBadge(matchedRec.folderPath, matchedRec.displayName))
+            val matchedAudioUri = prevCall?.audioUri?.takeIf { it.isNotBlank() } ?: matchedRec?.uri.orEmpty()
+            val detail = when {
+                prevCall != null && prevCall.audioUri.isNotBlank() && prevCall.detail.isNotBlank() -> prevCall.detail
+                else -> buildString {
+                    append(row.typeLabel)
+                    if (row.durationSec > 0L) {
+                        append(" · ")
+                        append(DateUtils.formatDurationKorean(row.durationSec))
+                    }
+                    if (matchedRec != null && matchedAudioUri.isNotBlank()) {
+                        append(" · ")
+                        append(resolveRecordingSourceBadge(matchedRec.folderPath, matchedRec.displayName))
+                    }
                 }
             }
             result.getOrPut(row.dateKey) { mutableListOf() }.add(
@@ -1693,6 +1773,7 @@ class PhoneDataCollector(
 
     companion object {
         private const val MAX_EXIF_READ_PER_SCAN = 120
+        private const val RECORDING_CACHE_TTL_MS = 60_000L
         const val GCAL_ACTIVITY_PREFIX = "gcal_"
         const val GCAL_TITLE_PREFIX = "[구글 달력] "
 

@@ -66,6 +66,12 @@ class PhoneDataCollectorHelperTest {
         assertFalse(settings.isSnsContentAllowed(SnsPlatform.INSTAGRAM, "인스타", "좋아요를 눌렀습니다"))
         assertFalse(settings.isSnsContentAllowed(SnsPlatform.KAKAOTALK, "오픈채팅 알림", "공지사항"))
         assertFalse(settings.copy(collectSns = false).isSnsContentAllowed(SnsPlatform.KAKAOTALK, "홍길동", "안녕하세요"))
+
+        val defaults = DaylogSettings()
+        assertFalse(defaults.autoLoadOnLaunch)
+        assertFalse(defaults.autoLoadOnDateSelect)
+        assertFalse(defaults.autoAiOnDataLoad)
+        assertTrue(defaults.autoAiWifiOnly)
     }
 
     @Test

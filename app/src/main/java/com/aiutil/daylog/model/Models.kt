@@ -243,6 +243,11 @@ data class DaylogSettings(
     val locationIntervalMin: Int = 3,
     val stayThresholdMin: Int = 3,
     val geminiApiKey: String = "",
+    // 자동 불러오기 및 데이터 절약 설정
+    val autoLoadOnLaunch: Boolean = false,
+    val autoLoadOnDateSelect: Boolean = false,
+    val autoAiOnDataLoad: Boolean = false,
+    val autoAiWifiOnly: Boolean = true,
     // 예약 자동 백그라운드 불러오기 설정
     val autoScanEnabled: Boolean = false,
     val autoScanHour: Int = 2,
