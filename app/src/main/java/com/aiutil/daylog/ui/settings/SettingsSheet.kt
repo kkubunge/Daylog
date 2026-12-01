@@ -68,6 +68,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.aiutil.daylog.BuildConfig
 import com.aiutil.daylog.model.DateScanLog
 import com.aiutil.daylog.model.DaylogSettings
 import com.aiutil.daylog.model.PermissionStatus
@@ -85,6 +86,7 @@ private enum class SettingsGroup(val title: String) {
     AUTO_RECORD("자동 기록"),
     DATA_AND_PLACES("수집 및 장소 관리"),
     AI_AND_BACKUP("AI · 백업"),
+    APP_UPDATE("업데이트"),
 }
 
 private enum class SettingsSubPage(
@@ -131,6 +133,11 @@ private enum class SettingsSubPage(
         group = SettingsGroup.AI_AND_BACKUP,
         title = "백업 및 초기화",
         description = "전체 기록 JSON 내보내기 및 앱 데이터 초기화",
+    ),
+    IN_APP_UPDATE(
+        group = SettingsGroup.APP_UPDATE,
+        title = "앱 업데이트",
+        description = "최신 버전 확인 · 원터치 인앱 업데이트 · 자동 확인",
     ),
 }
 
@@ -245,21 +252,6 @@ fun SettingsSheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (currentSubPage == null) {
-                    // 원터치 인앱 업데이트 센터
-                    item(key = "in_app_update") {
-                        UpdateCenterCard(
-                            updateState = updateState,
-                            autoCheckOnLaunch = settings.autoCheckUpdateOnLaunch,
-                            onCheckUpdate = onCheckUpdate,
-                            onStartUpdate = onStartUpdate,
-                            onRetryInstall = onRetryInstall,
-                            onOpenPermissionSettings = onOpenInstallPermissionSettings,
-                            onToggleAutoCheck = { checked ->
-                                onUpdateSettings { it.copy(autoCheckUpdateOnLaunch = checked) }
-                            },
-                        )
-                    }
-
                     // 1차 메뉴 그룹 목록
                     SettingsGroup.entries.forEach { group ->
                         val pages = SettingsSubPage.entries.filter { it.group == group }
@@ -276,6 +268,7 @@ fun SettingsSheet(
                                         isBatchScanning = isBatchScanning,
                                         aliases = aliases,
                                         scanLogsByDate = scanLogsByDate,
+                                        updateState = updateState,
                                     )
                                 },
                                 onSelectPage = { page -> activePage = page },
@@ -389,6 +382,22 @@ fun SettingsSheet(
                                 BackupAndResetSubPage(
                                     onExportJsonBackup = onExportJsonBackup,
                                     onRequestClearAll = { showClearAllConfirm = true },
+                                )
+                            }
+                        }
+
+                        SettingsSubPage.IN_APP_UPDATE -> {
+                            item(key = "sub_update") {
+                                UpdateCenterCard(
+                                    updateState = updateState,
+                                    autoCheckOnLaunch = settings.autoCheckUpdateOnLaunch,
+                                    onCheckUpdate = onCheckUpdate,
+                                    onStartUpdate = onStartUpdate,
+                                    onRetryInstall = onRetryInstall,
+                                    onOpenPermissionSettings = onOpenInstallPermissionSettings,
+                                    onToggleAutoCheck = { checked ->
+                                        onUpdateSettings { it.copy(autoCheckUpdateOnLaunch = checked) }
+                                    },
                                 )
                             }
                         }
@@ -595,6 +604,7 @@ private fun buildSubPageSummary(
     isBatchScanning: Boolean,
     aliases: List<SavedPlaceAlias>,
     scanLogsByDate: Map<String, DateScanLog>,
+    updateState: UpdateUiState,
 ): String {
     return when (page) {
         SettingsSubPage.PERMISSIONS -> {
@@ -662,6 +672,15 @@ private fun buildSubPageSummary(
         }
 
         SettingsSubPage.BACKUP_RESET -> "JSON · 초기화"
+
+        SettingsSubPage.IN_APP_UPDATE -> when (updateState) {
+            is UpdateUiState.UpdateAvailable -> "새 버전 v${updateState.info.versionName}"
+            is UpdateUiState.Downloading -> "다운로드 ${(updateState.progressFraction * 100).toInt()}%"
+            is UpdateUiState.NeedsInstallPermission -> "설치 권한 필요"
+            is UpdateUiState.ReadyToInstall -> "설치 준비됨"
+            is UpdateUiState.Checking -> "확인 중..."
+            else -> "v${BuildConfig.VERSION_NAME}"
+        }
     }
 }
 
