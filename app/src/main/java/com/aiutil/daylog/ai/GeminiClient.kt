@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
 import com.aiutil.daylog.collector.SmsSpamFilter
+import com.aiutil.daylog.data.AppLogger
 import com.aiutil.daylog.model.ActivityItem
 import com.aiutil.daylog.model.ActivityType
 import com.aiutil.daylog.model.AiSearchResult
@@ -50,6 +51,7 @@ import java.util.concurrent.TimeUnit
 data class CallRecordingSummaryResult(
     val summary: String?,
     val errorMessage: String? = null,
+    val detail: String = "",
 )
 
 /**
@@ -321,28 +323,88 @@ class GeminiClient {
         apiKey: String,
         callDetail: String = "",
     ): CallRecordingSummaryResult = withContext(Dispatchers.IO) {
+        val diagNotes = mutableListOf<String>()
+        val result = runCatching {
+            runSummarizeCallRecordingDiagnostic(
+                context = context,
+                audioUri = audioUri,
+                callerTitle = callerTitle,
+                apiKey = apiKey,
+                callDetail = callDetail,
+                diagNotes = diagNotes,
+            )
+        }.getOrElse { err ->
+            CallRecordingSummaryResult(
+                summary = null,
+                errorMessage = "통화 요약 중 예외 발생: ${describeNetworkOrIoException(err)}",
+                detail = err.stackTraceToString(),
+            )
+        }
+
+        val detailText = buildString {
+            appendLine("caller=$callerTitle")
+            appendLine("uri=$audioUri")
+            if (callDetail.isNotBlank()) appendLine("callDetail=$callDetail")
+            if (diagNotes.isNotEmpty()) appendLine(diagNotes.joinToString("\n"))
+            if (result.detail.isNotBlank()) appendLine(result.detail)
+        }.trim()
+
+        if (result.summary != null) {
+            AppLogger.info(
+                category = "통화요약",
+                message = "통화 녹음 요약 완료 ($callerTitle)",
+                detail = detailText,
+            )
+        } else {
+            AppLogger.error(
+                category = "통화요약",
+                message = result.errorMessage ?: "통화 녹음 요약 실패 ($callerTitle)",
+                detail = detailText,
+            )
+        }
+        result
+    }
+
+    private fun runSummarizeCallRecordingDiagnostic(
+        context: Context,
+        audioUri: String,
+        callerTitle: String,
+        apiKey: String,
+        callDetail: String,
+        diagNotes: MutableList<String>,
+    ): CallRecordingSummaryResult {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
-            return@withContext CallRecordingSummaryResult(null, "Gemini API 키가 설정되지 않았습니다.")
+            return CallRecordingSummaryResult(null, "Gemini API 키가 설정되지 않았습니다.")
         }
+        val keyHint = when {
+            cleanKey.startsWith("AQ.") -> "AQ.*"
+            cleanKey.startsWith("AIza") -> "AIza*"
+            else -> "len=${cleanKey.length}"
+        }
+        diagNotes.add("keyType=$keyHint")
+
         if (audioUri.isBlank()) {
-            return@withContext CallRecordingSummaryResult(null, "연결된 통화 녹음 파일 경로가 비어 있습니다.")
+            return CallRecordingSummaryResult(null, "연결된 통화 녹음 파일 경로가 비어 있습니다.")
         }
 
         val uri = Uri.parse(audioUri)
         val probeAttempt = probeAudioSourceDetailed(context, uri)
         val probe = probeAttempt.probe
-            ?: return@withContext CallRecordingSummaryResult(
+            ?: return CallRecordingSummaryResult(
                 null,
                 probeAttempt.errorMessage ?: "녹음 파일을 열 수 없습니다.",
             )
 
+        diagNotes.add("resolvedUri=${probe.resolvedUri}")
+        diagNotes.add("sizeBytes=${probe.sizeBytes} (${String.format("%.2f", probe.sizeBytes / (1024.0 * 1024.0))}MB)")
+
         if (probe.sizeBytes <= 0L) {
-            return@withContext CallRecordingSummaryResult(null, "녹음 파일 크기가 0바이트입니다.")
+            return CallRecordingSummaryResult(null, "녹음 파일 크기가 0바이트입니다.")
         }
         if (probe.sizeBytes > AUDIO_FILES_API_MAX_BYTES) {
             val sizeMb = probe.sizeBytes / (1024L * 1024L)
-            return@withContext CallRecordingSummaryResult(
+            return CallRecordingSummaryResult(
                 null,
                 "녹음 파일(${sizeMb}MB)이 최대 지원 크기(500MB)를 초과했습니다.",
             )
@@ -350,6 +412,7 @@ class GeminiClient {
 
         val rawMime = runCatching { context.contentResolver.getType(probe.resolvedUri) }.getOrNull()
         val mimeType = resolveGeminiAudioMimeType(rawMime, audioUri, probe.headerBytes)
+        diagNotes.add("rawMime=$rawMime -> mime=$mimeType")
 
         val metaHint = if (callDetail.isNotBlank()) " ($callDetail)" else ""
         val prompt = """
@@ -361,7 +424,8 @@ class GeminiClient {
         """.trimIndent()
 
         if (probe.sizeBytes <= AUDIO_INLINE_MAX_BYTES) {
-            return@withContext summarizeAudioInline(
+            diagNotes.add("mode=inlineData")
+            return summarizeAudioInline(
                 context = context,
                 uri = probe.resolvedUri,
                 maxBytes = AUDIO_INLINE_MAX_BYTES,
@@ -374,7 +438,8 @@ class GeminiClient {
         // AQ. 형식(Vertex Express) 키는 Google AI Studio Files API를 지원하지 않음
         if (cleanKey.startsWith("AQ.")) {
             if (probe.sizeBytes <= 15L * 1024 * 1024) {
-                return@withContext summarizeAudioInline(
+                diagNotes.add("mode=inlineData_AQ_15MB")
+                return summarizeAudioInline(
                     context = context,
                     uri = probe.resolvedUri,
                     maxBytes = 15L * 1024 * 1024,
@@ -384,13 +449,14 @@ class GeminiClient {
                 )
             }
             val sizeMb = probe.sizeBytes / (1024L * 1024L)
-            return@withContext CallRecordingSummaryResult(
+            return CallRecordingSummaryResult(
                 null,
                 "현재 설정된 AQ. 형식 API 키는 ${sizeMb}MB 대용량 오디오 업로드를 지원하지 않습니다. AIza로 시작하는 Gemini API 키를 사용해 주세요.",
             )
         }
 
         // 12MB 초과 대용량 녹음은 Gemini Files API로 스트리밍 업로드 후 fileData 참조로 요약
+        diagNotes.add("mode=filesApiResumable")
         val uploadAttempt = uploadAudioViaFilesApi(
             context = context,
             uri = probe.resolvedUri,
@@ -401,7 +467,9 @@ class GeminiClient {
         )
         val uploaded = uploadAttempt.info
         if (uploaded == null) {
+            diagNotes.add("filesApiUploadFail=${uploadAttempt.errorMessage}")
             if (probe.sizeBytes <= 15L * 1024 * 1024) {
+                diagNotes.add("fallback=inlineData_15MB")
                 val inlineFallback = summarizeAudioInline(
                     context = context,
                     uri = probe.resolvedUri,
@@ -410,21 +478,23 @@ class GeminiClient {
                     mimeType = mimeType,
                     cleanKey = cleanKey,
                 )
-                if (inlineFallback.summary != null) return@withContext inlineFallback
+                if (inlineFallback.summary != null) return inlineFallback
+                diagNotes.add("inlineFallbackFail=${inlineFallback.errorMessage}")
             }
-            return@withContext CallRecordingSummaryResult(
+            return CallRecordingSummaryResult(
                 null,
                 uploadAttempt.errorMessage ?: "Files API 녹음 업로드에 실패했습니다.",
             )
         }
 
+        diagNotes.add("uploadedFile=${uploaded.name} state=${uploaded.state}")
         try {
             val readyFile = if (uploaded.state.isBlank() || uploaded.state == "ACTIVE") {
                 uploaded
             } else {
                 val polled = waitForUploadedFileActive(uploaded.name, cleanKey)
                 if (polled.info == null) {
-                    return@withContext CallRecordingSummaryResult(
+                    return CallRecordingSummaryResult(
                         null,
                         polled.errorMessage ?: "업로드된 녹음 파일 처리에 실패했습니다.",
                     )
@@ -445,7 +515,7 @@ class GeminiClient {
                 client = audioGenerateClient,
             )
             val summary = genAttempt.text?.trim()?.take(320)?.takeIf { it.isNotBlank() }
-            if (summary != null) {
+            return if (summary != null) {
                 CallRecordingSummaryResult(summary = summary)
             } else {
                 CallRecordingSummaryResult(
@@ -972,8 +1042,11 @@ class GeminiClient {
 
         var bestError: String? = null
         var bestErrorPriority = -1
+        val endpointLogs = mutableListOf<String>()
 
         fun recordError(url: String, code: Int?, message: String) {
+            val shortHostModel = url.substringAfter("://").substringBefore("?")
+            endpointLogs.add("$shortHostModel -> $message")
             val isExpectedHost = if (isVertexExpressKey) {
                 url.contains("aiplatform.googleapis.com")
             } else {
@@ -1022,11 +1095,23 @@ class GeminiClient {
                 }
             }
             if (!sawRateLimitOrServerBusy || attempt >= 1) {
-                return GenerateContentAttempt(null, bestError ?: "AI 서버 응답을 받지 못했습니다.")
+                val finalErr = bestError ?: "AI 서버 응답을 받지 못했습니다."
+                AppLogger.error(
+                    category = "Gemini",
+                    message = finalErr,
+                    detail = endpointLogs.joinToString("\n"),
+                )
+                return GenerateContentAttempt(null, finalErr)
             }
             runCatching { Thread.sleep(1500L) }
         }
-        return GenerateContentAttempt(null, bestError ?: "AI 서버 응답을 받지 못했습니다.")
+        val fallbackErr = bestError ?: "AI 서버 응답을 받지 못했습니다."
+        AppLogger.error(
+            category = "Gemini",
+            message = fallbackErr,
+            detail = endpointLogs.joinToString("\n"),
+        )
+        return GenerateContentAttempt(null, fallbackErr)
     }
 
     private fun extractGeminiText(responseBody: String): String? {

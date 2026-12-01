@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.aiutil.daylog.BuildConfig
+import com.aiutil.daylog.data.AppLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -104,6 +105,11 @@ class AppUpdater(private val appContext: Context) {
                     }
                 },
                 onFailure = { err ->
+                    AppLogger.error(
+                        category = "업데이트",
+                        message = "업데이트 버전 확인 실패: ${err.message ?: "네트워크 오류"}",
+                        throwable = err,
+                    )
                     if (!silentIfUpToDate) {
                         _state.value = UpdateUiState.Error(
                             err.message ?: "최신 업데이트 정보를 불러오지 못했습니다.",
@@ -139,6 +145,12 @@ class AppUpdater(private val appContext: Context) {
                     proceedToInstall(info, apkFile)
                 },
                 onFailure = { err ->
+                    AppLogger.error(
+                        category = "업데이트",
+                        message = "APK 다운로드 실패: ${err.message ?: "네트워크 오류"}",
+                        detail = "version=${info.versionName} (${info.versionCode}), url=${info.apkUrl}",
+                        throwable = err,
+                    )
                     _state.value = UpdateUiState.Error(
                         "업데이트 파일 다운로드 실패: ${err.message ?: "네트워크 오류"}",
                     )

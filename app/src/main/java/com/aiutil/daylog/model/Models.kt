@@ -339,3 +339,26 @@ data class PermissionStatus(
     val anyDataGranted: Boolean
         get() = photosGranted || callLogGranted || smsGranted || calendarGranted || locationGranted
 }
+
+/**
+ * 앱 전역 오류·디버그 로그 심각도.
+ */
+@Serializable
+enum class AppLogLevel(val label: String) {
+    ERROR("오류"),
+    WARN("경고"),
+    INFO("정보"),
+}
+
+/**
+ * 설정 화면의 디버그 로그 뷰어에 표시할 오류·경고·진단 기록 1건.
+ */
+@Serializable
+data class AppErrorLogEntry(
+    val id: String,
+    val timestampMs: Long,
+    val level: AppLogLevel = AppLogLevel.ERROR,
+    val category: String,
+    val message: String,
+    val detail: String = "",
+)

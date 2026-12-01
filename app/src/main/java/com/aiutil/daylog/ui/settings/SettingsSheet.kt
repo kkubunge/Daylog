@@ -69,6 +69,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aiutil.daylog.BuildConfig
+import com.aiutil.daylog.model.AppErrorLogEntry
+import com.aiutil.daylog.model.AppLogLevel
 import com.aiutil.daylog.model.DateScanLog
 import com.aiutil.daylog.model.DaylogSettings
 import com.aiutil.daylog.model.PermissionStatus
@@ -86,7 +88,7 @@ private enum class SettingsGroup(val title: String) {
     AUTO_RECORD("자동 기록"),
     DATA_AND_PLACES("수집 및 장소 관리"),
     AI_AND_BACKUP("AI · 백업"),
-    APP_UPDATE("업데이트"),
+    APP_UPDATE("앱 · 디버그"),
 }
 
 private enum class SettingsSubPage(
@@ -144,6 +146,11 @@ private enum class SettingsSubPage(
         title = "앱 업데이트",
         description = "최신 버전 확인 · 원터치 인앱 업데이트 · 자동 확인",
     ),
+    ERROR_LOGS(
+        group = SettingsGroup.APP_UPDATE,
+        title = "오류 · 디버그 로그",
+        description = "AI · 통화요약 · 수집 · 시스템 오류 내역 확인 및 복사",
+    ),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -158,7 +165,9 @@ fun SettingsSheet(
     aliases: List<SavedPlaceAlias> = emptyList(),
     scanLogsByDate: Map<String, DateScanLog> = emptyMap(),
     scheduledRuns: List<ScheduledRunLog> = emptyList(),
+    errorLogs: List<AppErrorLogEntry> = emptyList(),
     updateState: UpdateUiState = UpdateUiState.Idle,
+    onClearErrorLogs: () -> Unit = {},
     onCheckUpdate: () -> Unit = {},
     onStartUpdate: (RemoteVersionInfo) -> Unit = {},
     onRetryInstall: (RemoteVersionInfo, String) -> Unit = { _, _ -> },
@@ -273,6 +282,7 @@ fun SettingsSheet(
                                         isBatchScanning = isBatchScanning,
                                         aliases = aliases,
                                         scanLogsByDate = scanLogsByDate,
+                                        errorLogs = errorLogs,
                                         updateState = updateState,
                                     )
                                 },
@@ -412,6 +422,15 @@ fun SettingsSheet(
                                     onToggleAutoCheck = { checked ->
                                         onUpdateSettings { it.copy(autoCheckUpdateOnLaunch = checked) }
                                     },
+                                )
+                            }
+                        }
+
+                        SettingsSubPage.ERROR_LOGS -> {
+                            item(key = "sub_error_logs") {
+                                ErrorLogsSubPage(
+                                    logs = errorLogs,
+                                    onClearLogs = onClearErrorLogs,
                                 )
                             }
                         }
@@ -618,6 +637,7 @@ private fun buildSubPageSummary(
     isBatchScanning: Boolean,
     aliases: List<SavedPlaceAlias>,
     scanLogsByDate: Map<String, DateScanLog>,
+    errorLogs: List<AppErrorLogEntry>,
     updateState: UpdateUiState,
 ): String {
     return when (page) {
@@ -704,6 +724,15 @@ private fun buildSubPageSummary(
             is UpdateUiState.ReadyToInstall -> "설치 준비됨"
             is UpdateUiState.Checking -> "확인 중..."
             else -> "v${BuildConfig.VERSION_NAME}"
+        }
+
+        SettingsSubPage.ERROR_LOGS -> {
+            if (errorLogs.isEmpty()) {
+                "기록 없음"
+            } else {
+                val errCount = errorLogs.count { it.level == AppLogLevel.ERROR }
+                if (errCount > 0) "오류 ${errCount}건 · 전체 ${errorLogs.size}건" else "전체 ${errorLogs.size}건"
+            }
         }
     }
 }

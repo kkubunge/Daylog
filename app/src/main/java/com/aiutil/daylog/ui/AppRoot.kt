@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.aiutil.daylog.App
 import com.aiutil.daylog.collector.ScheduledScanScheduler
+import com.aiutil.daylog.data.AppLogger
 import com.aiutil.daylog.location.LocationTrackerService
 import com.aiutil.daylog.model.ActivityItem
 import com.aiutil.daylog.model.ActivityType
@@ -137,6 +138,7 @@ fun AppRoot(
     val aliases by App.locationVisits.aliases.collectAsState()
     val scanLogsByDate by App.scanHistory.dateLogs.collectAsState()
     val scheduledRuns by App.scanHistory.runLogs.collectAsState()
+    val errorLogs by App.errorLogs.logs.collectAsState()
     val isTrackingRunning by LocationTrackerService.isRunning.collectAsState()
     val ingestProgress by App.ingest.progress.collectAsState()
     val updateState by App.updater.state.collectAsState()
@@ -200,6 +202,15 @@ fun AppRoot(
                     snackbarHostState.showSnackbar(
                         "${DateUtils.formatShortKoreanDate(dateKey)} 저장 완료 (장소 ${updated.places.size} · 사진 ${updated.photos.size} · 활동 ${updated.activities.size}$callSummaryTag)"
                     )
+                }
+            } catch (t: Throwable) {
+                AppLogger.error(
+                    category = "데이터수집",
+                    message = "$dateKey 불러오기 실패: ${t.message ?: t.javaClass.simpleName}",
+                    throwable = t,
+                )
+                if (showToast) {
+                    snackbarHostState.showSnackbar("데이터 불러오기 실패: ${t.message ?: "오류 발생"}")
                 }
             } finally {
                 isScanning = false
@@ -278,6 +289,13 @@ fun AppRoot(
                 )
                 App.daylogs.updatePlacesForDate(targetDateKey, updatedVisits, aliases)
                 snackbarHostState.showSnackbar("위치 기록됨: ${geo.placeName}")
+            } catch (t: Throwable) {
+                AppLogger.error(
+                    category = "위치",
+                    message = "현재 위치 기록 실패: ${t.message ?: t.javaClass.simpleName}",
+                    throwable = t,
+                )
+                snackbarHostState.showSnackbar("위치 기록 실패: ${t.message ?: "오류 발생"}")
             } finally {
                 isScanning = false
             }
@@ -315,8 +333,12 @@ fun AppRoot(
                 if (summary != null) {
                     App.daylogs.updateAiSummary(dateKey, summary)
                 } else {
+                    AppLogger.warn("Gemini", "하루 AI 브리핑 생성 실패 ($dateKey)")
                     snackbarHostState.showSnackbar("AI 요약 생성에 실패했습니다. API 키와 네트워크를 확인해 주세요.")
                 }
+            } catch (t: Throwable) {
+                AppLogger.error("Gemini", "하루 AI 브리핑 예외 ($dateKey)", throwable = t)
+                snackbarHostState.showSnackbar("AI 요약 중 오류가 발생했습니다. 설정 로그를 확인해 주세요.")
             } finally {
                 isAiBusy = false
             }
@@ -337,8 +359,12 @@ fun AppRoot(
                 if (result != null) {
                     aiSearchResult = result
                 } else {
+                    AppLogger.warn("Gemini", "AI 질문 검색 실패", detail = "query=${query.take(100)}")
                     snackbarHostState.showSnackbar("AI 질문 검색에 실패했습니다. API 키와 네트워크를 확인해 주세요.")
                 }
+            } catch (t: Throwable) {
+                AppLogger.error("Gemini", "AI 질문 검색 예외", detail = "query=${query.take(100)}", throwable = t)
+                snackbarHostState.showSnackbar("AI 검색 중 오류가 발생했습니다. 설정 로그를 확인해 주세요.")
             } finally {
                 isAiBusy = false
             }
@@ -366,8 +392,12 @@ fun AppRoot(
                         cur.copy(photos = updatedList)
                     }
                 } else {
+                    AppLogger.warn("사진분석", "사진 AI 분석 실패", detail = "uri=${photo.uri}")
                     snackbarHostState.showSnackbar("사진 분석에 실패했습니다. API 키와 네트워크를 확인해 주세요.")
                 }
+            } catch (t: Throwable) {
+                AppLogger.error("사진분석", "사진 AI 분석 예외", detail = "uri=${photo.uri}", throwable = t)
+                snackbarHostState.showSnackbar("사진 분석 중 오류가 발생했습니다. 설정 로그를 확인해 주세요.")
             } finally {
                 isAiBusy = false
             }
@@ -391,8 +421,12 @@ fun AppRoot(
                     val label = listOf(res.second, res.first.label).filter { it.isNotBlank() }.joinToString(" · ")
                     snackbarHostState.showSnackbar("장소 추정: $label")
                 } else {
+                    AppLogger.warn("장소추정", "AI 주변 상호 추정 실패", detail = "visit=${visit.placeName}")
                     snackbarHostState.showSnackbar("주변 상호 추정에 실패했습니다. API 키와 네트워크를 확인해 주세요.")
                 }
+            } catch (t: Throwable) {
+                AppLogger.error("장소추정", "AI 주변 상호 추정 예외", detail = "visit=${visit.placeName}", throwable = t)
+                snackbarHostState.showSnackbar("장소 추정 중 오류가 발생했습니다. 설정 로그를 확인해 주세요.")
             } finally {
                 isAiBusy = false
             }
@@ -840,7 +874,12 @@ fun AppRoot(
                 aliases = aliases,
                 scanLogsByDate = scanLogsByDate,
                 scheduledRuns = scheduledRuns,
+                errorLogs = errorLogs,
                 updateState = updateState,
+                onClearErrorLogs = {
+                    App.errorLogs.clearAll()
+                    scope.launch { snackbarHostState.showSnackbar("디버그 로그를 모두 지웠습니다.") }
+                },
                 onCheckUpdate = { App.updater.checkForUpdate(silentIfUpToDate = false) },
                 onStartUpdate = { info -> App.updater.startDownloadAndInstall(info) },
                 onRetryInstall = { info, path -> App.updater.triggerInstallAgain(info, path) },

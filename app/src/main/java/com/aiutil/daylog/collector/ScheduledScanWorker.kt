@@ -15,6 +15,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.aiutil.daylog.App
+import com.aiutil.daylog.data.AppLogger
 import com.aiutil.daylog.model.DateScanLog
 import com.aiutil.daylog.model.ScanStatus
 import com.aiutil.daylog.model.ScheduledRunLog
@@ -47,6 +48,11 @@ class ScheduledScanWorker(
             hasFineLoc
 
         if (!hasAnyPermission) {
+            AppLogger.warn(
+                category = "예약스캔",
+                message = "데이터 조회 권한(사진·통화·문자·위치) 미허용으로 예약 스캔 건너뜀",
+                detail = "range=${window.startDateKey}~${window.endDateKey}",
+            )
             val failedLogs = window.dateKeys.map { key ->
                 DateScanLog(
                     dateKey = key,

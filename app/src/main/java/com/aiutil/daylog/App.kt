@@ -5,6 +5,8 @@ import com.aiutil.daylog.ai.GeminiClient
 import com.aiutil.daylog.collector.DataIngestCoordinator
 import com.aiutil.daylog.collector.PhoneDataCollector
 import com.aiutil.daylog.collector.ScheduledScanScheduler
+import com.aiutil.daylog.data.AppErrorLogStore
+import com.aiutil.daylog.data.AppLogger
 import com.aiutil.daylog.data.DaylogStore
 import com.aiutil.daylog.data.LocationVisitStore
 import com.aiutil.daylog.data.ScanHistoryStore
@@ -22,6 +24,9 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        errorLogs = AppErrorLogStore(File(filesDir, "app_error_logs_v1.json"))
+        AppLogger.attach(errorLogs)
+        AppLogger.installUncaughtExceptionHandler()
         settings = SettingsStore(this)
         snsCaptures = SnsCaptureStore(File(filesDir, "sns_captures_v2.json"))
         locationVisits = LocationVisitStore(
@@ -75,6 +80,9 @@ class App : Application() {
             private set
 
         lateinit var scanHistory: ScanHistoryStore
+            private set
+
+        lateinit var errorLogs: AppErrorLogStore
             private set
 
         lateinit var geocoder: GeocodingHelper

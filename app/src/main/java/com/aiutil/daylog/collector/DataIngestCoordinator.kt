@@ -11,6 +11,7 @@ import android.os.Looper
 import android.provider.CallLog
 import android.provider.MediaStore
 import com.aiutil.daylog.ai.GeminiClient
+import com.aiutil.daylog.data.AppLogger
 import com.aiutil.daylog.data.DaylogStore
 import com.aiutil.daylog.data.ScanHistoryStore
 import com.aiutil.daylog.data.SettingsStore
@@ -335,6 +336,11 @@ class DataIngestCoordinator(
                 } else {
                     val err = attempt.exceptionOrNull()
                     val reason = err?.message?.take(60).orEmpty().ifBlank { "수집 오류" }
+                    AppLogger.error(
+                        category = "데이터수집",
+                        message = "날짜 수집 실패 (${chunkKeys.firstOrNull()}~${chunkKeys.lastOrNull()}): $reason",
+                        throwable = err,
+                    )
                     val failedLogs = chunkKeys.map { key ->
                         DateScanLog(
                             dateKey = key,
