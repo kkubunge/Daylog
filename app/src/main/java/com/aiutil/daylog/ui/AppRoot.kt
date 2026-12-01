@@ -440,7 +440,7 @@ fun AppRoot(
                     App.daylogs.updateCallAiSummary(item.dateKey, item.id, summary)
                     snackbarHostState.showSnackbar("${item.title} 통화 녹음을 요약했습니다.")
                 } else {
-                    snackbarHostState.showSnackbar("통화 녹음 요약에 실패했습니다. 파일 크기(18MB 이하)나 API 키를 확인해 주세요.")
+                    snackbarHostState.showSnackbar("통화 녹음 요약에 실패했습니다. 네트워크 상태, 파일 접근 권한, API 키를 확인해 주세요.")
                 }
             } finally {
                 isAiBusy = false

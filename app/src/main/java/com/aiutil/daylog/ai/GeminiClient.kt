@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Base64
 import com.aiutil.daylog.collector.SmsSpamFilter
 import com.aiutil.daylog.model.ActivityItem
@@ -25,12 +26,19 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+import java.io.InputStream
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -43,6 +51,12 @@ class GeminiClient {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(75, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    // 대용량 통화 녹음 Files API 스트리밍 업로드 전용 클라이언트
+    private val uploadClient = httpClient.newBuilder()
+        .writeTimeout(300, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
         .build()
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -278,11 +292,12 @@ class GeminiClient {
         if (cleanKey.isEmpty() || audioUri.isBlank()) return@withContext null
 
         val uri = Uri.parse(audioUri)
-        val audioBytes = readAudioRecordingBytes(context, uri) ?: return@withContext null
-        val rawMime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
-        val mimeType = resolveGeminiAudioMimeType(rawMime, audioUri, audioBytes)
+        val probe = probeAudioSource(context, uri) ?: return@withContext null
+        if (probe.sizeBytes <= 0L || probe.sizeBytes > AUDIO_FILES_API_MAX_BYTES) return@withContext null
 
-        val base64 = Base64.encodeToString(audioBytes, Base64.NO_WRAP)
+        val rawMime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        val mimeType = resolveGeminiAudioMimeType(rawMime, audioUri, probe.headerBytes)
+
         val metaHint = if (callDetail.isNotBlank()) " ($callDetail)" else ""
         val prompt = """
             아래는 '$callerTitle'님과의 통화 녹음 파일이야$metaHint.
@@ -292,51 +307,244 @@ class GeminiClient {
             - 녹음이 불명확하거나 무음이면 확인 가능한 부분만 짧게 적어줘.
         """.trimIndent()
 
-        val bodyJson = buildJsonObject {
-            put("contents", buildJsonArray {
-                add(buildJsonObject {
-                    put("role", "user")
-                    put("parts", buildJsonArray {
-                        add(buildJsonObject { put("text", prompt) })
-                        add(buildJsonObject {
-                            put("inlineData", buildJsonObject {
-                                put("mimeType", mimeType)
-                                put("data", base64)
-                            })
-                        })
-                    })
-                })
-            })
-            put("generationConfig", buildJsonObject {
-                put("temperature", 0.2)
-            })
-        }.toString()
+        if (probe.sizeBytes <= AUDIO_INLINE_MAX_BYTES) {
+            val audioBytes = readAudioBytesWithinLimit(context, uri, AUDIO_INLINE_MAX_BYTES)
+                ?: return@withContext null
+            val base64 = Base64.encodeToString(audioBytes, Base64.NO_WRAP)
+            val bodyJson = buildAudioSummaryRequestBody(
+                prompt = prompt,
+                mimeType = mimeType,
+                base64Data = base64,
+            )
+            return@withContext callGeminiGenerateContent(bodyJson, cleanKey)
+                ?.trim()?.take(320)?.takeIf { it.isNotBlank() }
+        }
 
-        callGeminiGenerateContent(bodyJson, cleanKey)?.trim()?.take(320)?.takeIf { it.isNotBlank() }
+        // 12MB 초과 대용량 녹음은 Gemini Files API로 스트리밍 업로드 후 fileData 참조로 요약
+        val uploaded = uploadAudioViaFilesApi(
+            context = context,
+            uri = uri,
+            sizeBytes = probe.sizeBytes,
+            mimeType = mimeType,
+            displayName = callerTitle.ifBlank { "call-recording" },
+            cleanKey = cleanKey,
+        ) ?: return@withContext null
+
+        try {
+            val readyFile = if (uploaded.state.isBlank() || uploaded.state == "ACTIVE") {
+                uploaded
+            } else {
+                waitForUploadedFileActive(uploaded.name, cleanKey) ?: return@withContext null
+            }
+            val fileEndpoints = resolveGeminiEndpoints(cleanKey)
+                .filter { it.contains("generativelanguage.googleapis.com") }
+            val bodyJson = buildAudioSummaryRequestBody(
+                prompt = prompt,
+                mimeType = readyFile.mimeType.ifBlank { mimeType },
+                fileUri = readyFile.uri,
+            )
+            callGeminiGenerateContent(bodyJson, cleanKey, endpoints = fileEndpoints)
+                ?.trim()?.take(320)?.takeIf { it.isNotBlank() }
+        } finally {
+            deleteUploadedFile(uploaded.name, cleanKey)
+        }
     }
 
-    private fun readAudioRecordingBytes(context: Context, uri: Uri): ByteArray? {
-        val maxBytes = 18 * 1024 * 1024
-        val fromResolver = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                val bytes = stream.readBytes()
-                if (bytes.isEmpty() || bytes.size > maxBytes) null else bytes
-            }
-        }.getOrNull()
-        if (fromResolver != null) return fromResolver
+    private data class AudioSourceProbe(
+        val sizeBytes: Long,
+        val headerBytes: ByteArray,
+    )
 
+    private fun openAudioInputStream(context: Context, uri: Uri): InputStream? {
+        val fromResolver = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
+        if (fromResolver != null) return fromResolver
         if (uri.scheme.equals("file", ignoreCase = true)) {
             val path = uri.path ?: return null
             return runCatching {
                 val f = File(path)
-                if (!f.exists() || !f.isFile || f.length() <= 0L || f.length() > maxBytes) {
-                    null
-                } else {
-                    f.readBytes()
-                }
+                if (f.exists() && f.isFile) FileInputStream(f) else null
             }.getOrNull()
         }
         return null
+    }
+
+    private fun probeAudioSource(context: Context, uri: Uri): AudioSourceProbe? {
+        val headerBytes = openAudioInputStream(context, uri)?.use { stream ->
+            val buf = ByteArray(64)
+            var total = 0
+            while (total < buf.size) {
+                val read = stream.read(buf, total, buf.size - total)
+                if (read <= 0) break
+                total += read
+            }
+            if (total == 0) null else buf.copyOf(total)
+        } ?: return null
+
+        val sizeBytes = resolveAudioByteLength(context, uri) ?: return null
+        if (sizeBytes <= 0L || sizeBytes > AUDIO_FILES_API_MAX_BYTES) return null
+        return AudioSourceProbe(sizeBytes = sizeBytes, headerBytes = headerBytes)
+    }
+
+    private fun resolveAudioByteLength(context: Context, uri: Uri): Long? {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val fileLen = uri.path?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.length()
+            if (fileLen != null && fileLen > 0L) return fileLen
+        }
+
+        val afdLen = runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+        }.getOrNull()
+        if (afdLen != null && afdLen > 0L) return afdLen
+
+        val queriedLen = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else -1L
+            }
+        }.getOrNull()
+        if (queriedLen != null && queriedLen > 0L) return queriedLen
+
+        // 메타데이터로 길이를 얻지 못한 스트림은 상한까지만 바이트를 세어 크기 확인
+        return runCatching {
+            openAudioInputStream(context, uri)?.use { stream ->
+                val buf = ByteArray(32 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read < 0) break
+                    total += read
+                    if (total > AUDIO_FILES_API_MAX_BYTES) return@use null
+                }
+                total.takeIf { it > 0L }
+            }
+        }.getOrNull()
+    }
+
+    private fun readAudioBytesWithinLimit(context: Context, uri: Uri, maxBytes: Long): ByteArray? {
+        return runCatching {
+            openAudioInputStream(context, uri)?.use { stream ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(32 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read < 0) break
+                    total += read
+                    if (total > maxBytes) return@use null
+                    out.write(buf, 0, read)
+                }
+                val bytes = out.toByteArray()
+                if (bytes.isEmpty()) null else bytes
+            }
+        }.getOrNull()
+    }
+
+    private fun uploadAudioViaFilesApi(
+        context: Context,
+        uri: Uri,
+        sizeBytes: Long,
+        mimeType: String,
+        displayName: String,
+        cleanKey: String,
+    ): UploadedGeminiFileInfo? {
+        val encodedKey = URLEncoder.encode(cleanKey, "UTF-8")
+        val startUrl = "https://generativelanguage.googleapis.com/upload/v1beta/files?key=$encodedKey"
+        val startMetaJson = buildJsonObject {
+            put("file", buildJsonObject {
+                put("display_name", displayName.take(80))
+            })
+        }.toString()
+
+        val uploadUrl = runCatching {
+            val startReq = Request.Builder()
+                .url(startUrl)
+                .header("x-goog-api-key", cleanKey)
+                .header("X-Goog-Upload-Protocol", "resumable")
+                .header("X-Goog-Upload-Command", "start")
+                .header("X-Goog-Upload-Header-Content-Length", sizeBytes.toString())
+                .header("X-Goog-Upload-Header-Content-Type", mimeType)
+                .post(startMetaJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            uploadClient.newCall(startReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.header("X-Goog-Upload-URL")?.takeIf { it.isNotBlank() }
+            }
+        }.getOrNull() ?: return null
+
+        val streamingBody = object : RequestBody() {
+            override fun contentType(): MediaType? = mimeType.toMediaTypeOrNull()
+
+            override fun contentLength(): Long = sizeBytes
+
+            override fun writeTo(sink: BufferedSink) {
+                val input = openAudioInputStream(context, uri)
+                    ?: throw IOException("통화 녹음 스트림을 열 수 없습니다.")
+                input.use { stream ->
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        if (read > 0) sink.write(buffer, 0, read)
+                    }
+                }
+            }
+        }
+
+        return runCatching {
+            val uploadReq = Request.Builder()
+                .url(uploadUrl)
+                .header("X-Goog-Upload-Offset", "0")
+                .header("X-Goog-Upload-Command", "upload, finalize")
+                .post(streamingBody)
+                .build()
+            uploadClient.newCall(uploadReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val raw = resp.body?.string() ?: return@use null
+                parseUploadedFileInfo(raw)
+            }
+        }.getOrNull()
+    }
+
+    private fun waitForUploadedFileActive(fileName: String, cleanKey: String): UploadedGeminiFileInfo? {
+        val normalizedName = normalizeGeminiFileName(fileName) ?: return null
+        val encodedKey = URLEncoder.encode(cleanKey, "UTF-8")
+        val statusUrl = "https://generativelanguage.googleapis.com/v1beta/$normalizedName?key=$encodedKey"
+
+        repeat(12) { attempt ->
+            if (attempt > 0) runCatching { Thread.sleep(1500L) }
+            val info = runCatching {
+                val req = Request.Builder()
+                    .url(statusUrl)
+                    .header("x-goog-api-key", cleanKey)
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val raw = resp.body?.string() ?: return@use null
+                    parseUploadedFileInfo(raw)
+                }
+            }.getOrNull()
+            if (info != null) {
+                when (info.state) {
+                    "ACTIVE", "" -> return info
+                    "FAILED" -> return null
+                }
+            }
+        }
+        return null
+    }
+
+    private fun deleteUploadedFile(fileName: String, cleanKey: String) {
+        val normalizedName = normalizeGeminiFileName(fileName) ?: return
+        val encodedKey = URLEncoder.encode(cleanKey, "UTF-8")
+        val deleteUrl = "https://generativelanguage.googleapis.com/v1beta/$normalizedName?key=$encodedKey"
+        runCatching {
+            val req = Request.Builder()
+                .url(deleteUrl)
+                .header("x-goog-api-key", cleanKey)
+                .delete()
+                .build()
+            httpClient.newCall(req).execute().close()
+        }
     }
 
     /**
@@ -458,11 +666,15 @@ class GeminiClient {
         }.toString()
     }
 
-    private fun callGeminiGenerateContent(bodyJson: String, rawApiKey: String): String? {
+    private fun callGeminiGenerateContent(
+        bodyJson: String,
+        rawApiKey: String,
+        endpoints: List<String> = resolveGeminiEndpoints(rawApiKey),
+    ): String? {
         val cleanKey = rawApiKey.trim()
-        if (cleanKey.isEmpty()) return null
+        if (cleanKey.isEmpty() || endpoints.isEmpty()) return null
         val mediaType = "application/json; charset=utf-8".toMediaType()
-        val urls = resolveGeminiEndpoints(cleanKey)
+        val urls = endpoints
 
         repeat(2) { attempt ->
             var sawRateLimitOrServerBusy = false
@@ -705,4 +917,77 @@ internal fun resolveGeminiAudioMimeType(
         cleanMime.startsWith("audio/") -> cleanMime
         else -> "audio/mp4"
     }
+}
+
+internal const val AUDIO_INLINE_MAX_BYTES = 12L * 1024 * 1024
+internal const val AUDIO_FILES_API_MAX_BYTES = 500L * 1024 * 1024
+
+internal data class UploadedGeminiFileInfo(
+    val name: String,
+    val uri: String,
+    val mimeType: String,
+    val state: String,
+)
+
+internal fun normalizeGeminiFileName(rawName: String): String? {
+    val trimmed = rawName.trim().trimStart('/')
+    if (trimmed.isEmpty()) return null
+    return if (trimmed.startsWith("files/")) trimmed else "files/$trimmed"
+}
+
+internal fun parseUploadedFileInfo(rawJson: String): UploadedGeminiFileInfo? {
+    return runCatching {
+        val root = Json.parseToJsonElement(rawJson).jsonObject
+        val fileObj = root["file"]?.jsonObject ?: root
+        val name = fileObj["name"]?.jsonPrimitive?.takeIf { it.isString }?.content.orEmpty().trim()
+        val uri = fileObj["uri"]?.jsonPrimitive?.takeIf { it.isString }?.content.orEmpty().trim()
+        val mimeType = fileObj["mimeType"]?.jsonPrimitive?.takeIf { it.isString }?.content.orEmpty().trim()
+        val state = fileObj["state"]?.jsonPrimitive?.takeIf { it.isString }?.content.orEmpty().trim().uppercase()
+        if (name.isEmpty() || uri.isEmpty()) return@runCatching null
+        UploadedGeminiFileInfo(
+            name = name,
+            uri = uri,
+            mimeType = mimeType,
+            state = state,
+        )
+    }.getOrNull()
+}
+
+/**
+ * 통화 녹음 파일 크기에 따라 inlineData(Base64) 또는 fileData(Files API URI) 파트를 선택해 요청 본문을 생성한다.
+ */
+internal fun buildAudioSummaryRequestBody(
+    prompt: String,
+    mimeType: String,
+    base64Data: String? = null,
+    fileUri: String? = null,
+): String {
+    return buildJsonObject {
+        put("contents", buildJsonArray {
+            add(buildJsonObject {
+                put("role", "user")
+                put("parts", buildJsonArray {
+                    add(buildJsonObject { put("text", prompt) })
+                    if (!fileUri.isNullOrBlank()) {
+                        add(buildJsonObject {
+                            put("fileData", buildJsonObject {
+                                put("mimeType", mimeType)
+                                put("fileUri", fileUri)
+                            })
+                        })
+                    } else if (!base64Data.isNullOrBlank()) {
+                        add(buildJsonObject {
+                            put("inlineData", buildJsonObject {
+                                put("mimeType", mimeType)
+                                put("data", base64Data)
+                            })
+                        })
+                    }
+                })
+            })
+        })
+        put("generationConfig", buildJsonObject {
+            put("temperature", 0.2)
+        })
+    }.toString()
 }

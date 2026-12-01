@@ -7,7 +7,9 @@ import com.aiutil.daylog.model.DayRecord
 import com.aiutil.daylog.model.PlaceSource
 import com.aiutil.daylog.model.PlaceVisit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -103,5 +105,64 @@ class GeminiClientTest {
             "audio/mp4",
             resolveGeminiAudioMimeType("application/octet-stream", "content://media/external/audio/media/55", m4aHeader),
         )
+    }
+
+    @Test
+    fun `Gemini Files API 업로드 응답과 상태 조회 JSON을 정확히 파싱한다`() {
+        val uploadResp = """
+            {
+              "file": {
+                "name": "files/abc123xyz",
+                "displayName": "김팀장",
+                "mimeType": "audio/mp4",
+                "state": "PROCESSING",
+                "uri": "https://generativelanguage.googleapis.com/v1beta/files/abc123xyz"
+              }
+            }
+        """.trimIndent()
+        val uploaded = parseUploadedFileInfo(uploadResp)
+        assertNotNull(uploaded)
+        assertEquals("files/abc123xyz", uploaded!!.name)
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/files/abc123xyz", uploaded.uri)
+        assertEquals("audio/mp4", uploaded.mimeType)
+        assertEquals("PROCESSING", uploaded.state)
+
+        val statusResp = """
+            {
+              "name": "files/abc123xyz",
+              "mimeType": "audio/mp4",
+              "state": "active",
+              "uri": "https://generativelanguage.googleapis.com/v1beta/files/abc123xyz"
+            }
+        """.trimIndent()
+        val polled = parseUploadedFileInfo(statusResp)
+        assertNotNull(polled)
+        assertEquals("ACTIVE", polled!!.state)
+        assertEquals("files/abc123xyz", normalizeGeminiFileName("/files/abc123xyz"))
+        assertEquals("files/abc123xyz", normalizeGeminiFileName("abc123xyz"))
+        assertNull(parseUploadedFileInfo("{}"))
+    }
+
+    @Test
+    fun `오디오 요약 요청 본문이 파일 크기에 따라 inlineData와 fileData를 구분해 생성한다`() {
+        val inlineBody = buildAudioSummaryRequestBody(
+            prompt = "요약해줘",
+            mimeType = "audio/mp4",
+            base64Data = "AQID",
+        )
+        assertTrue(inlineBody.contains("\"inlineData\""))
+        assertTrue(inlineBody.contains("\"data\":\"AQID\""))
+        assertFalse(inlineBody.contains("\"fileData\""))
+
+        val fileDataBody = buildAudioSummaryRequestBody(
+            prompt = "요약해줘",
+            mimeType = "audio/mp4",
+            fileUri = "https://generativelanguage.googleapis.com/v1beta/files/abc123xyz",
+        )
+        assertTrue(fileDataBody.contains("\"fileData\""))
+        assertTrue(fileDataBody.contains("\"fileUri\":\"https://generativelanguage.googleapis.com/v1beta/files/abc123xyz\""))
+        assertFalse(fileDataBody.contains("\"inlineData\""))
+        assertEquals(12L * 1024 * 1024, AUDIO_INLINE_MAX_BYTES)
+        assertEquals(500L * 1024 * 1024, AUDIO_FILES_API_MAX_BYTES)
     }
 }
