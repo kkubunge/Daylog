@@ -67,6 +67,21 @@ class DataIngestCoordinator(
         val totalPayments: Int,
         val summarizedCalls: Int,
         val summarizedDays: Int,
+        val stoppedByRateLimit: Boolean = false,
+        val remainingPendingCalls: Int = 0,
+    )
+
+    data class ContinuationResult(
+        val summarizedCalls: Int,
+        val summarizedDays: Int,
+        val remainingCalls: Int,
+        val stoppedByRateLimit: Boolean,
+    )
+
+    private data class CallSummarizeOutcome(
+        val doneCount: Int,
+        val touchedDates: Set<String>,
+        val stoppedByRateLimit: Boolean,
     )
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -165,6 +180,22 @@ class DataIngestCoordinator(
         return !settings.autoAiWifiOnly || isUnmeteredWifiConnected()
     }
 
+    fun canRunScheduledAutoAiNow(): Boolean =
+        canRunAutoAi(settingsStore.settings.value, isScheduled = true)
+
+    fun isUnmeteredWifiConnectedNow(): Boolean = isUnmeteredWifiConnected()
+
+    fun countPendingCallSummaries(): Int {
+        return daylogStore.records.value.sumOf { rec ->
+            rec.activities.count {
+                it.type == ActivityType.CALL &&
+                    it.audioUri.isNotBlank() &&
+                    it.aiCallSummary.isBlank() &&
+                    it.id !in failedCallIdsInSession
+            }
+        }
+    }
+
     /**
      * 단일 날짜를 빠르게 수집·저장한다.
      * 무거운 AI 요약·장소 추정은 설정('불러오기 시 AI 자동 요약' + Wi-Fi 조건)이 켜진 경우에만 백그라운드로 비동기 수행해
@@ -205,12 +236,13 @@ class DataIngestCoordinator(
         val apiKey = latestSettings.geminiApiKey.trim()
         if (canRunAutoAi(latestSettings, isScheduled = false)) {
             appScope.launch {
-                val (summarizedCalls, _) = summarizeCallsForRecordsLocked(
+                val outcome = summarizeCallsForRecordsLocked(
                     records = listOf(updated),
                     apiKey = apiKey,
                     maxCalls = 5,
                     updateUiProgress = false,
                 )
+                val summarizedCalls = outcome.doneCount
                 val missingPoiVisits = updated.places.filter { it.nearbyPoi.isBlank() }.take(2)
                 for (visit in missingPoiVisits) {
                     val res = gemini.inferPlaceCategoryAndPoi(
@@ -273,6 +305,7 @@ class DataIngestCoordinator(
         var summarizedCalls = 0
         var summarizedDays = 0
         var remainingDayBudget = effectiveMaxDayBriefings
+        var stoppedByRateLimit = false
 
         if (updateUiProgress) {
             _progress.value = IngestProgress(
@@ -303,16 +336,19 @@ class DataIngestCoordinator(
 
                         // 설정된 자동 AI 및 Wi-Fi 조건을 충족할 때만 통화 녹음을 일괄 요약 (네트워크 환경에 따라 건수 제한)
                         var callsUpdatedDates = emptySet<String>()
-                        if (allowAutoAi && summarizedCalls < callBudget) {
-                            val (doneCount, touchedDates) = summarizeCallsForRecordsLocked(
+                        if (allowAutoAi && !stoppedByRateLimit && summarizedCalls < callBudget) {
+                            val outcome = summarizeCallsForRecordsLocked(
                                 records = nonEmpty,
                                 apiKey = apiKey,
                                 maxCalls = callBudget - summarizedCalls,
                                 updateUiProgress = updateUiProgress,
                                 onProgressText = onProgressText,
                             )
-                            summarizedCalls += doneCount
-                            callsUpdatedDates = touchedDates
+                            summarizedCalls += outcome.doneCount
+                            callsUpdatedDates = outcome.touchedDates
+                            if (outcome.stoppedByRateLimit) {
+                                stoppedByRateLimit = true
+                            }
                         }
 
                         if (shouldSummarizeDays && remainingDayBudget > 0) {
@@ -374,7 +410,8 @@ class DataIngestCoordinator(
             }
         }
 
-        val remainingUnsummarized = (totalMatchedAudioCalls - alreadySummarizedCalls).coerceAtLeast(0)
+        val remainingPendingCalls = countPendingCallSummaries()
+        val remainingInWindow = (totalMatchedAudioCalls - alreadySummarizedCalls).coerceAtLeast(0)
         AppLogger.info(
             category = if (isScheduled) "예약스캔" else "기간불러오기",
             message = "수집 완료 (${dateKeys.lastOrNull()}~${dateKeys.firstOrNull()}): 통화요약 ${summarizedCalls}건 · AI브리핑 ${summarizedDays}일",
@@ -382,8 +419,8 @@ class DataIngestCoordinator(
                 appendLine("wifi=$isWifi, allowAutoAi=$allowAutoAi (scheduled=$isScheduled, wifiOnly=${settings.autoAiWifiOnly})")
                 appendLine("days=${dateKeys.size}, success=$successDays, dataDays=$dataDays, failed=$failedDays")
                 appendLine("totalCalls=$totalCalls, matchedAudioCalls=$totalMatchedAudioCalls")
-                appendLine("alreadyOrNowSummarized=$alreadySummarizedCalls, remainingUnsummarized=$remainingUnsummarized")
-                appendLine("newCallSummaries=$summarizedCalls/$callBudget, dayBriefings=$summarizedDays/$effectiveMaxDayBriefings")
+                appendLine("alreadyOrNowSummarized=$alreadySummarizedCalls, remainingInWindow=$remainingInWindow, totalRemainingPending=$remainingPendingCalls")
+                appendLine("newCallSummaries=$summarizedCalls/$callBudget, dayBriefings=$summarizedDays/$effectiveMaxDayBriefings, stoppedBy429=$stoppedByRateLimit")
                 appendLine("failedInSession=${failedCallIdsInSession.size}")
             }.trim(),
         )
@@ -397,11 +434,14 @@ class DataIngestCoordinator(
             totalPayments = totalPayments,
             summarizedCalls = summarizedCalls,
             summarizedDays = summarizedDays,
+            stoppedByRateLimit = stoppedByRateLimit,
+            remainingPendingCalls = remainingPendingCalls,
         )
     }
 
     /**
      * 화면 전환·종료와 무관하게 애플리케이션 스코프에서 기간 일괄 수집·저장·통화요약을 실행한다.
+     * 상한(40건)까지 요약한 뒤에도 미요약 통화가 남아 있으면 백그라운드 이어하기로 자동 연결한다.
      */
     fun launchBatchIngestInAppScope(
         startDateKey: String,
@@ -418,8 +458,109 @@ class DataIngestCoordinator(
                 summarizeDayBriefing = true,
                 updateUiProgress = true,
             )
+            val curSettings = settingsStore.settings.value
+            val canChain = shouldContinueSummaryChain(
+                allowAutoAi = canRunAutoAi(curSettings, isScheduled = false),
+                doneCalls = result.summarizedCalls,
+                remainingCalls = result.remainingPendingCalls,
+                stoppedByRateLimit = result.stoppedByRateLimit,
+                currentRound = 0,
+                maxRounds = ScheduledScanWorker.MAX_CONTINUATION_ROUNDS,
+            )
+            if (canChain) {
+                ScheduledScanScheduler.enqueueSummaryContinuation(
+                    context = appContext,
+                    requireWifi = curSettings.autoAiWifiOnly,
+                    delaySeconds = 15L,
+                    round = 1,
+                )
+            }
             onCompleted?.invoke(result, keys.last(), keys.first())
         }
+    }
+
+    /**
+     * 저장된 전체 기록 중 아직 요약되지 않은 통화 녹음만 이어서 요약하고 해당 날짜의 브리핑을 갱신한다.
+     * 60건 상한 이후 남은 미요약 통화를 자동으로 연속 처리(리프레시)하기 위해 사용한다.
+     */
+    suspend fun runScheduledSummaryContinuationSuspend(
+        maxCalls: Int = 60,
+        maxDayBriefings: Int = 60,
+        updateUiProgress: Boolean = true,
+        onProgressText: ((String) -> Unit)? = null,
+    ): ContinuationResult {
+        val settings = settingsStore.settings.value
+        val apiKey = settings.geminiApiKey.trim()
+        if (apiKey.isEmpty() || !canRunAutoAi(settings, isScheduled = true)) {
+            return ContinuationResult(0, 0, countPendingCallSummaries(), stoppedByRateLimit = false)
+        }
+
+        val pendingRecords = daylogStore.records.value.filter { rec ->
+            rec.activities.any {
+                it.type == ActivityType.CALL &&
+                    it.audioUri.isNotBlank() &&
+                    it.aiCallSummary.isBlank() &&
+                    it.id !in failedCallIdsInSession
+            }
+        }
+        if (pendingRecords.isEmpty()) {
+            return ContinuationResult(0, 0, 0, stoppedByRateLimit = false)
+        }
+
+        if (updateUiProgress) {
+            _progress.value = IngestProgress(
+                isBusy = true,
+                stageLabel = "남은 통화 녹음 AI 요약 이어하는 중...",
+            )
+        }
+        var summarizedDays = 0
+        val outcome: CallSummarizeOutcome
+        try {
+            outcome = summarizeCallsForRecordsLocked(
+                records = pendingRecords,
+                apiKey = apiKey,
+                maxCalls = maxCalls,
+                updateUiProgress = updateUiProgress,
+                onProgressText = onProgressText,
+            )
+            if (outcome.touchedDates.isNotEmpty()) {
+                val refreshedRecords = outcome.touchedDates.mapNotNull { daylogStore.getRecord(it) }
+                if (settings.autoScanAiSummary && maxDayBriefings > 0 && refreshedRecords.isNotEmpty() && !outcome.stoppedByRateLimit) {
+                    summarizedDays = gemini.summarizePendingDays(
+                        records = refreshedRecords,
+                        apiKey = apiKey,
+                        forceRefreshDateKeys = outcome.touchedDates,
+                        maxDays = maxDayBriefings,
+                    ) { dKey, daySummary ->
+                        daylogStore.updateAiSummary(dKey, daySummary)
+                    }
+                }
+                val refreshedLogs = outcome.touchedDates.mapNotNull { dKey ->
+                    daylogStore.getRecord(dKey)?.let { latest ->
+                        ScheduledScanPlanner.toDateScanLog(
+                            record = latest,
+                            scannedAtMs = System.currentTimeMillis(),
+                            isScheduled = true,
+                        )
+                    }
+                }
+                if (refreshedLogs.isNotEmpty()) {
+                    scanHistoryStore.recordScanResults(refreshedLogs)
+                }
+            }
+        } finally {
+            if (updateUiProgress) {
+                _progress.value = IngestProgress()
+            }
+        }
+
+        val remaining = countPendingCallSummaries()
+        return ContinuationResult(
+            summarizedCalls = outcome.doneCount,
+            summarizedDays = summarizedDays,
+            remainingCalls = remaining,
+            stoppedByRateLimit = outcome.stoppedByRateLimit,
+        )
     }
 
     /**
@@ -467,31 +608,36 @@ class DataIngestCoordinator(
                 }
             }
 
-            // 2단계: 미요약 통화 녹음 백그라운드 보충 요약 (Wi-Fi 여부에 따라 건수 제한)
-            val isWifi = isUnmeteredWifiConnected()
-            val catchUpBudget = resolveCatchUpCallBudget(isWifi)
-            val pendingRecords = daylogStore.records.value.filter { rec ->
-                rec.activities.any {
-                    it.type == ActivityType.CALL &&
-                        it.audioUri.isNotBlank() &&
-                        it.aiCallSummary.isBlank() &&
-                        it.id !in failedCallIdsInSession
+            // 2단계: 미요약 통화 녹음 백그라운드 보충 요약 (Wi-Fi 시 완료 후 자동으로 다음 배치 이어 실행)
+            var totalCatchUpDone = 0
+            var stoppedBy429 = false
+            val maxForegroundRounds = if (isUnmeteredWifiConnected()) 6 else 1
+            for (round in 1..maxForegroundRounds) {
+                val curSettings = settingsStore.settings.value
+                if (!force && !canRunAutoAi(curSettings, isScheduled = false)) break
+                val isWifi = isUnmeteredWifiConnected()
+                val catchUpBudget = resolveCatchUpCallBudget(isWifi)
+                val pendingRecords = daylogStore.records.value.filter { rec ->
+                    rec.activities.any {
+                        it.type == ActivityType.CALL &&
+                            it.audioUri.isNotBlank() &&
+                            it.aiCallSummary.isBlank() &&
+                            it.id !in failedCallIdsInSession
+                    }
                 }
-            }
-            if (pendingRecords.isNotEmpty()) {
-                val (doneCount, touchedDates) = summarizeCallsForRecordsLocked(
+                if (pendingRecords.isEmpty()) break
+
+                val outcome = summarizeCallsForRecordsLocked(
                     records = pendingRecords,
                     apiKey = apiKey,
                     maxCalls = catchUpBudget,
                     updateUiProgress = false,
                 )
-                AppLogger.info(
-                    category = "보충요약",
-                    message = "미요약 통화 녹음 보충 실행: ${doneCount}건 완료 (상한 ${catchUpBudget}건)",
-                    detail = "wifi=$isWifi, force=$force, pendingDays=${pendingRecords.size}, touchedDates=${touchedDates.size}",
-                )
-                if (touchedDates.isNotEmpty()) {
-                    val refreshedLogs = touchedDates.mapNotNull { dKey ->
+                totalCatchUpDone += outcome.doneCount
+                if (outcome.stoppedByRateLimit) stoppedBy429 = true
+
+                if (outcome.touchedDates.isNotEmpty()) {
+                    val refreshedLogs = outcome.touchedDates.mapNotNull { dKey ->
                         daylogStore.getRecord(dKey)?.let { latest ->
                             ScheduledScanPlanner.toDateScanLog(
                                 record = latest,
@@ -504,6 +650,31 @@ class DataIngestCoordinator(
                         scanHistoryStore.recordScanResults(refreshedLogs)
                     }
                 }
+
+                val remainingAfter = countPendingCallSummaries()
+                AppLogger.info(
+                    category = "보충요약",
+                    message = "미요약 통화 보충 (${round}회차): ${outcome.doneCount}건 완료 · 남은 ${remainingAfter}건",
+                    detail = "wifi=$isWifi, budget=$catchUpBudget, stoppedBy429=${outcome.stoppedByRateLimit}",
+                )
+
+                if (outcome.doneCount <= 0 || outcome.stoppedByRateLimit || remainingAfter <= 0) break
+                if (round < maxForegroundRounds) {
+                    delay(4_000L)
+                }
+            }
+
+            val finalRemaining = countPendingCallSummaries()
+            val curSettings = settingsStore.settings.value
+            if (totalCatchUpDone > 0 && finalRemaining > 0 && !stoppedBy429 &&
+                canRunAutoAi(curSettings, isScheduled = false) && isUnmeteredWifiConnected()
+            ) {
+                ScheduledScanScheduler.enqueueSummaryContinuation(
+                    context = appContext,
+                    requireWifi = curSettings.autoAiWifiOnly,
+                    delaySeconds = 15L,
+                    round = 1,
+                )
             }
         }
     }
@@ -514,7 +685,7 @@ class DataIngestCoordinator(
         maxCalls: Int = 10,
         updateUiProgress: Boolean,
         onProgressText: ((String) -> Unit)? = null,
-    ): Pair<Int, Set<String>> = summarizeMutex.withLock {
+    ): CallSummarizeOutcome = summarizeMutex.withLock {
         val latestSnapshots = records.map { rec -> daylogStore.getRecord(rec.dateKey) ?: rec }
         val candidates = latestSnapshots
             .sortedByDescending { it.dateKey }
@@ -530,11 +701,12 @@ class DataIngestCoordinator(
                     .sortedByDescending { it.timestampMs }
             }
 
-        if (candidates.isEmpty()) return@withLock 0 to emptySet()
+        if (candidates.isEmpty()) return@withLock CallSummarizeOutcome(0, emptySet(), false)
 
         val candidateIds = candidates.map { it.id }
         inFlightCallIds.addAll(candidateIds)
         val touchedDates = mutableSetOf<String>()
+        var hitRateLimit = false
 
         try {
             val done = gemini.summarizePendingCalls(
@@ -563,15 +735,33 @@ class DataIngestCoordinator(
                 onAttemptFailed = { failedId ->
                     failedCallIdsInSession.add(failedId)
                 },
+                onRateLimited = {
+                    hitRateLimit = true
+                },
             ) { dKey, actId, summary ->
                 daylogStore.updateCallAiSummary(dKey, actId, summary)
                 touchedDates.add(dKey)
             }
-            done to touchedDates
+            CallSummarizeOutcome(done, touchedDates, hitRateLimit)
         } finally {
             inFlightCallIds.removeAll(candidateIds.toSet())
         }
     }
+}
+
+internal fun shouldContinueSummaryChain(
+    allowAutoAi: Boolean,
+    doneCalls: Int,
+    remainingCalls: Int,
+    stoppedByRateLimit: Boolean,
+    currentRound: Int,
+    maxRounds: Int,
+): Boolean {
+    return allowAutoAi &&
+        doneCalls > 0 &&
+        remainingCalls > 0 &&
+        !stoppedByRateLimit &&
+        currentRound < maxRounds
 }
 
 internal fun resolveBatchCallBudget(isScheduled: Boolean, isWifi: Boolean): Int {

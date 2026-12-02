@@ -33,6 +33,12 @@ class ScheduledScanWorker(
 
     override suspend fun doWork(): Result {
         val settings = App.settings.settings.value
+        val continuationOnly = inputData.getBoolean(KEY_CONTINUATION_ONLY, false)
+        val currentRound = inputData.getInt(KEY_CONTINUATION_ROUND, 0)
+        if (continuationOnly) {
+            return runContinuationWork(settings, currentRound)
+        }
+
         val todayKey = DateUtils.todayKey()
         val window = ScheduledScanPlanner.computeNextWindow(settings, todayKey)
         val runAtMs = System.currentTimeMillis()
@@ -145,6 +151,87 @@ class ScheduledScanWorker(
         )
 
         postSummaryNotification("Daylog 예약 불러오기 완료", summaryMsg)
+
+        if (shouldContinueSummaryChain(
+                allowAutoAi = App.ingest.canRunScheduledAutoAiNow(),
+                doneCalls = summarizedCalls,
+                remainingCalls = batchResult.remainingPendingCalls,
+                stoppedByRateLimit = batchResult.stoppedByRateLimit,
+                currentRound = 0,
+                maxRounds = MAX_CONTINUATION_ROUNDS,
+            )
+        ) {
+            AppLogger.info(
+                category = "이어하기",
+                message = "1회 상한(${summarizedCalls}건) 완료 후 남은 통화(${batchResult.remainingPendingCalls}건) 자동 이어하기 예약",
+            )
+            ScheduledScanScheduler.enqueueSummaryContinuation(
+                context = applicationContext,
+                requireWifi = settings.autoAiWifiOnly,
+                delaySeconds = 20L,
+                round = 1,
+            )
+        }
+        return Result.success()
+    }
+
+    private suspend fun runContinuationWork(
+        settings: com.aiutil.daylog.model.DaylogSettings,
+        currentRound: Int,
+    ): Result {
+        runCatching {
+            setForeground(
+                buildProgressForegroundInfo(
+                    "Daylog 통화 녹음 이어서 요약 중",
+                    "자동 연속 요약 ${currentRound}회차 진행 중",
+                )
+            )
+        }
+
+        val cont = App.ingest.runScheduledSummaryContinuationSuspend(
+            maxCalls = resolveBatchCallBudget(
+                isScheduled = true,
+                isWifi = App.ingest.isUnmeteredWifiConnectedNow(),
+            ),
+            maxDayBriefings = 60,
+            updateUiProgress = true,
+            onProgressText = { stageMsg ->
+                updateProgressNotification("Daylog 통화 녹음 이어서 요약 중 (${currentRound}회차)", stageMsg)
+            },
+        )
+
+        val chainNext = shouldContinueSummaryChain(
+            allowAutoAi = App.ingest.canRunScheduledAutoAiNow(),
+            doneCalls = cont.summarizedCalls,
+            remainingCalls = cont.remainingCalls,
+            stoppedByRateLimit = cont.stoppedByRateLimit,
+            currentRound = currentRound,
+            maxRounds = MAX_CONTINUATION_ROUNDS,
+        )
+
+        if (chainNext) {
+            AppLogger.info(
+                category = "이어하기",
+                message = "연속 요약 ${currentRound}회차 완료(${cont.summarizedCalls}건), 남은 ${cont.remainingCalls}건 다음 회차 자동 예약",
+            )
+            ScheduledScanScheduler.enqueueSummaryContinuation(
+                context = applicationContext,
+                requireWifi = settings.autoAiWifiOnly,
+                delaySeconds = 20L,
+                round = currentRound + 1,
+            )
+        } else {
+            AppLogger.info(
+                category = "이어하기",
+                message = "연속 요약 완료 (${currentRound}회차): ${cont.summarizedCalls}건 요약 · 남은 ${cont.remainingCalls}건",
+                detail = "stoppedBy429=${cont.stoppedByRateLimit}, summarizedDays=${cont.summarizedDays}",
+            )
+            val rateHint = if (cont.stoppedByRateLimit) " · API 할당량 제한으로 이월" else ""
+            postSummaryNotification(
+                "Daylog 통화 녹음 연속 요약 완료",
+                "이번 회차 ${cont.summarizedCalls}건 요약 완료 · 남은 미요약 ${cont.remainingCalls}건$rateHint",
+            )
+        }
         return Result.success()
     }
 
@@ -222,6 +309,9 @@ class ScheduledScanWorker(
     }
 
     companion object {
+        const val KEY_CONTINUATION_ONLY = "continuation_only"
+        const val KEY_CONTINUATION_ROUND = "continuation_round"
+        const val MAX_CONTINUATION_ROUNDS = 8
         private const val CHANNEL_ID = "daylog_scheduled_scan"
         private const val PROGRESS_NOTIF_ID = 4401
         private const val NOTIF_ID = 4402

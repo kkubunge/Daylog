@@ -886,6 +886,7 @@ class GeminiClient {
         skipActivityIds: Set<String> = emptySet(),
         onProgress: ((completed: Int, total: Int, callerTitle: String) -> Unit)? = null,
         onAttemptFailed: ((activityId: String) -> Unit)? = null,
+        onRateLimited: (() -> Unit)? = null,
         onSummarized: suspend (dateKey: String, activityId: String, summary: String) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
@@ -933,6 +934,7 @@ class GeminiClient {
                         message = "Gemini API 할당량 초과(429)로 남은 통화 요약을 중단하고 다음 실행으로 이월합니다.",
                         detail = "completed=$done/${pending.size}, stoppedAt=${call.title}",
                     )
+                    onRateLimited?.invoke()
                     break
                 }
             } else {

@@ -1,6 +1,7 @@
 package com.aiutil.daylog.collector
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -17,5 +18,49 @@ class DataIngestBudgetTest {
         assertEquals(60, resolveDayBriefingBudget(60, isScheduled = true, isWifi = false))
         assertEquals(25, resolveCatchUpCallBudget(isWifi = true))
         assertEquals(5, resolveCatchUpCallBudget(isWifi = false))
+    }
+
+    @Test
+    fun `자동 연속 이어하기 체이닝 조건이 남은 통화와 429·최대 회차를 정확히 판단한다`() {
+        assertTrue(
+            shouldContinueSummaryChain(
+                allowAutoAi = true,
+                doneCalls = 60,
+                remainingCalls = 120,
+                stoppedByRateLimit = false,
+                currentRound = 0,
+                maxRounds = 8,
+            )
+        )
+        assertFalse(
+            shouldContinueSummaryChain(
+                allowAutoAi = true,
+                doneCalls = 10,
+                remainingCalls = 50,
+                stoppedByRateLimit = true,
+                currentRound = 1,
+                maxRounds = 8,
+            )
+        )
+        assertFalse(
+            shouldContinueSummaryChain(
+                allowAutoAi = true,
+                doneCalls = 60,
+                remainingCalls = 0,
+                stoppedByRateLimit = false,
+                currentRound = 1,
+                maxRounds = 8,
+            )
+        )
+        assertFalse(
+            shouldContinueSummaryChain(
+                allowAutoAi = true,
+                doneCalls = 60,
+                remainingCalls = 30,
+                stoppedByRateLimit = false,
+                currentRound = 8,
+                maxRounds = 8,
+            )
+        )
     }
 }
