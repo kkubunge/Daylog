@@ -902,6 +902,7 @@ class GeminiClient {
         maxCalls: Int = Int.MAX_VALUE,
         skipActivityIds: Set<String> = emptySet(),
         onProgress: ((completed: Int, total: Int, callerTitle: String) -> Unit)? = null,
+        onAttemptFailed: ((activityId: String) -> Unit)? = null,
         onSummarized: suspend (dateKey: String, activityId: String, summary: String) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
@@ -927,19 +928,23 @@ class GeminiClient {
         var done = 0
         pending.forEachIndexed { idx, (dateKey, call) ->
             onProgress?.invoke(done, pending.size, call.title)
-            val summary = summarizeCallRecording(
+            val result = summarizeCallRecordingWithDiagnostic(
                 context = context,
                 audioUri = call.audioUri,
                 callerTitle = call.title,
                 apiKey = cleanKey,
                 callDetail = call.detail,
             )
+            val summary = result.summary
             if (!summary.isNullOrBlank()) {
                 onSummarized(dateKey, call.id, summary)
                 done++
+            } else {
+                onAttemptFailed?.invoke(call.id)
             }
             if (idx < pending.lastIndex) {
-                delay(250L)
+                // 대량 연속 요약 시 Gemini 무료/표준 RPM(429) 제한 방지를 위한 안정 대기
+                delay(1_200L)
             }
         }
         onProgress?.invoke(done, pending.size, "")
@@ -1035,10 +1040,10 @@ class GeminiClient {
     ): GenerateContentAttempt {
         val cleanKey = rawApiKey.trim()
         if (cleanKey.isEmpty()) return GenerateContentAttempt(null, "API 키가 비어 있습니다.")
-        if (endpoints.isEmpty()) return GenerateContentAttempt(null, "호출 가능한 Gemini 엔드포인트가 없습니다.")
-        val mediaType = "application/json; charset=utf-8".toMediaType()
-        val urls = endpoints
         val isVertexExpressKey = cleanKey.startsWith("AQ.")
+        val urls = selectEndpointsForApiKey(endpoints, cleanKey)
+        if (urls.isEmpty()) return GenerateContentAttempt(null, "호출 가능한 Gemini 엔드포인트가 없습니다.")
+        val mediaType = "application/json; charset=utf-8".toMediaType()
 
         var bestError: String? = null
         var bestErrorPriority = -1
@@ -1103,7 +1108,7 @@ class GeminiClient {
                 )
                 return GenerateContentAttempt(null, finalErr)
             }
-            runCatching { Thread.sleep(1500L) }
+            runCatching { Thread.sleep(4_000L) }
         }
         val fallbackErr = bestError ?: "AI 서버 응답을 받지 못했습니다."
         AppLogger.error(
@@ -1176,6 +1181,27 @@ internal fun resolveGeminiEndpoints(apiKey: String): List<String> {
         "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.5-flash-lite:generateContent?key=$encodedKey",
         "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=$encodedKey",
     )
+}
+
+/**
+ * API 키 유형에 따라 실제 호출 가능한 엔드포인트 목록을 정제한다.
+ * - AIza* (Google AI Studio): Agent Platform(aiplatform) 403 오류를 피하기 위해 generativelanguage만 사용
+ * - AQ.* (Vertex Express): aiplatform 엔드포인트를 우선 시도
+ */
+internal fun selectEndpointsForApiKey(endpoints: List<String>, rawApiKey: String): List<String> {
+    val cleanKey = rawApiKey.trim()
+    if (endpoints.isEmpty() || cleanKey.isEmpty()) return endpoints
+    return when {
+        cleanKey.startsWith("AIza") -> endpoints
+            .filter { it.contains("generativelanguage.googleapis.com") }
+            .ifEmpty { endpoints }
+        cleanKey.startsWith("AQ.") -> {
+            val aiPlatformFirst = endpoints.filter { it.contains("aiplatform.googleapis.com") }
+            val others = endpoints.filterNot { it.contains("aiplatform.googleapis.com") }
+            (aiPlatformFirst + others).ifEmpty { endpoints }
+        }
+        else -> endpoints
+    }
 }
 
 internal fun buildRecordsContext(records: List<DayRecord>, maxDays: Int = 40): String {

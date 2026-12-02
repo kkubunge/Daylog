@@ -194,4 +194,17 @@ class GeminiClientTest {
         val endpoints = resolveGeminiEndpoints("AQ.test_key_123")
         assertTrue(endpoints.any { it.contains("aiplatform.googleapis.com") && it.contains("gemini-2.5-flash") })
     }
+
+    @Test
+    fun `API 키 유형에 따라 Agent Platform 불필요 호출을 방지하고 올바른 엔드포인트를 선택한다`() {
+        val rawAiZa = resolveGeminiEndpoints("AIzaSyTestKey123")
+        val selectedForAiZa = selectEndpointsForApiKey(rawAiZa, "AIzaSyTestKey123")
+        assertTrue(selectedForAiZa.isNotEmpty())
+        assertTrue(selectedForAiZa.all { it.contains("generativelanguage.googleapis.com") })
+        assertFalse(selectedForAiZa.any { it.contains("aiplatform.googleapis.com") })
+
+        val rawAq = resolveGeminiEndpoints("AQ.AbCdEf123")
+        val selectedForAq = selectEndpointsForApiKey(rawAq, "AQ.AbCdEf123")
+        assertTrue(selectedForAq.first().contains("aiplatform.googleapis.com"))
+    }
 }

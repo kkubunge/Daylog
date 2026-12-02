@@ -253,17 +253,26 @@ class DataIngestCoordinator(
         }
         val settings = settingsStore.settings.value
         val apiKey = settings.geminiApiKey.trim()
+        val isWifi = isUnmeteredWifiConnected()
         val allowAutoAi = canRunAutoAi(settings, isScheduled = isScheduled)
         val shouldSummarizeDays = allowAutoAi && summarizeDayBriefing && settings.autoScanAiSummary
+        val callBudget = resolveBatchCallBudget(isScheduled = isScheduled, isWifi = isWifi)
+        val effectiveMaxDayBriefings = resolveDayBriefingBudget(
+            requestedMax = maxDayBriefings,
+            isScheduled = isScheduled,
+            isWifi = isWifi,
+        )
 
         var successDays = 0
         var dataDays = 0
         var failedDays = 0
         var totalPayments = 0
         var totalCalls = 0
+        var totalMatchedAudioCalls = 0
+        var alreadySummarizedCalls = 0
         var summarizedCalls = 0
         var summarizedDays = 0
-        var remainingDayBudget = maxDayBriefings
+        var remainingDayBudget = effectiveMaxDayBriefings
 
         if (updateUiProgress) {
             _progress.value = IngestProgress(
@@ -292,9 +301,8 @@ class DataIngestCoordinator(
                     if (nonEmpty.isNotEmpty()) {
                         daylogStore.upsertAll(nonEmpty)
 
-                        // 설정된 자동 AI 및 Wi-Fi 조건을 충족할 때만 통화 녹음을 일괄 요약 (최대 건수 제한으로 과다 트래픽 방지)
+                        // 설정된 자동 AI 및 Wi-Fi 조건을 충족할 때만 통화 녹음을 일괄 요약 (네트워크 환경에 따라 건수 제한)
                         var callsUpdatedDates = emptySet<String>()
-                        val callBudget = if (isScheduled) 15 else 10
                         if (allowAutoAi && summarizedCalls < callBudget) {
                             val (doneCount, touchedDates) = summarizeCallsForRecordsLocked(
                                 records = nonEmpty,
@@ -326,6 +334,12 @@ class DataIngestCoordinator(
 
                     val logs = collected.map { rec ->
                         val latest = daylogStore.getRecord(rec.dateKey) ?: rec
+                        totalMatchedAudioCalls += latest.activities.count {
+                            it.type == ActivityType.CALL && it.audioUri.isNotBlank()
+                        }
+                        alreadySummarizedCalls += latest.activities.count {
+                            it.type == ActivityType.CALL && it.audioUri.isNotBlank() && it.aiCallSummary.isNotBlank()
+                        }
                         ScheduledScanPlanner.toDateScanLog(latest, chunkTime, isScheduled = isScheduled)
                     }
                     scanHistoryStore.recordScanResults(logs)
@@ -359,6 +373,20 @@ class DataIngestCoordinator(
                 _progress.value = IngestProgress()
             }
         }
+
+        val remainingUnsummarized = (totalMatchedAudioCalls - alreadySummarizedCalls).coerceAtLeast(0)
+        AppLogger.info(
+            category = if (isScheduled) "예약스캔" else "기간불러오기",
+            message = "수집 완료 (${dateKeys.lastOrNull()}~${dateKeys.firstOrNull()}): 통화요약 ${summarizedCalls}건 · AI브리핑 ${summarizedDays}일",
+            detail = buildString {
+                appendLine("wifi=$isWifi, allowAutoAi=$allowAutoAi (scheduled=$isScheduled, wifiOnly=${settings.autoAiWifiOnly})")
+                appendLine("days=${dateKeys.size}, success=$successDays, dataDays=$dataDays, failed=$failedDays")
+                appendLine("totalCalls=$totalCalls, matchedAudioCalls=$totalMatchedAudioCalls")
+                appendLine("alreadyOrNowSummarized=$alreadySummarizedCalls, remainingUnsummarized=$remainingUnsummarized")
+                appendLine("newCallSummaries=$summarizedCalls/$callBudget, dayBriefings=$summarizedDays/$effectiveMaxDayBriefings")
+                appendLine("failedInSession=${failedCallIdsInSession.size}")
+            }.trim(),
+        )
 
         return BatchIngestResult(
             totalDays = dateKeys.size,
@@ -439,7 +467,9 @@ class DataIngestCoordinator(
                 }
             }
 
-            // 2단계: 미요약 통화 녹음 백그라운드 요약 (1회 최대 5건으로 과다 데이터 소모 방지)
+            // 2단계: 미요약 통화 녹음 백그라운드 보충 요약 (Wi-Fi 여부에 따라 건수 제한)
+            val isWifi = isUnmeteredWifiConnected()
+            val catchUpBudget = resolveCatchUpCallBudget(isWifi)
             val pendingRecords = daylogStore.records.value.filter { rec ->
                 rec.activities.any {
                     it.type == ActivityType.CALL &&
@@ -449,11 +479,16 @@ class DataIngestCoordinator(
                 }
             }
             if (pendingRecords.isNotEmpty()) {
-                val (_, touchedDates) = summarizeCallsForRecordsLocked(
+                val (doneCount, touchedDates) = summarizeCallsForRecordsLocked(
                     records = pendingRecords,
                     apiKey = apiKey,
-                    maxCalls = 5,
+                    maxCalls = catchUpBudget,
                     updateUiProgress = false,
+                )
+                AppLogger.info(
+                    category = "보충요약",
+                    message = "미요약 통화 녹음 보충 실행: ${doneCount}건 완료 (상한 ${catchUpBudget}건)",
+                    detail = "wifi=$isWifi, force=$force, pendingDays=${pendingRecords.size}, touchedDates=${touchedDates.size}",
                 )
                 if (touchedDates.isNotEmpty()) {
                     val refreshedLogs = touchedDates.mapNotNull { dKey ->
@@ -500,7 +535,6 @@ class DataIngestCoordinator(
         val candidateIds = candidates.map { it.id }
         inFlightCallIds.addAll(candidateIds)
         val touchedDates = mutableSetOf<String>()
-        val summarizedIds = mutableSetOf<String>()
 
         try {
             val done = gemini.summarizePendingCalls(
@@ -525,15 +559,13 @@ class DataIngestCoordinator(
                     }
                     onProgressText?.invoke(label)
                 },
+                // 실제 요약을 시도했으나 실패한 항목만 세션 스킵에 등록 (상한 초과로 미시도된 항목은 제외)
+                onAttemptFailed = { failedId ->
+                    failedCallIdsInSession.add(failedId)
+                },
             ) { dKey, actId, summary ->
                 daylogStore.updateCallAiSummary(dKey, actId, summary)
                 touchedDates.add(dKey)
-                summarizedIds.add(actId)
-            }
-
-            // 요약 응답이 비어 실패한 항목은 현재 앱 세션에서 반복 재시도하지 않도록 표시
-            candidateIds.filterNot { it in summarizedIds }.forEach { failedId ->
-                failedCallIdsInSession.add(failedId)
             }
             done to touchedDates
         } finally {
@@ -541,3 +573,23 @@ class DataIngestCoordinator(
         }
     }
 }
+
+internal fun resolveBatchCallBudget(isScheduled: Boolean, isWifi: Boolean): Int {
+    return when {
+        isScheduled && isWifi -> 60
+        isScheduled -> 15
+        isWifi -> 40
+        else -> 10
+    }
+}
+
+internal fun resolveDayBriefingBudget(requestedMax: Int, isScheduled: Boolean, isWifi: Boolean): Int {
+    if (requestedMax <= 0) return 0
+    return if (isScheduled && isWifi) {
+        maxOf(requestedMax, 180)
+    } else {
+        requestedMax
+    }
+}
+
+internal fun resolveCatchUpCallBudget(isWifi: Boolean): Int = if (isWifi) 25 else 5
