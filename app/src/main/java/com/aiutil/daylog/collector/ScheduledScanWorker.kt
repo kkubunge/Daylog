@@ -227,6 +227,19 @@ class ScheduledScanWorker(
                 detail = "stoppedBy429=${cont.stoppedByRateLimit}, summarizedDays=${cont.summarizedDays}",
             )
             val rateHint = if (cont.stoppedByRateLimit) " · API 할당량 제한으로 이월" else ""
+            val contMsg = "통화요약 자동 이어하기 ${currentRound}회차 · ${cont.summarizedCalls}건 요약 · 남은 ${cont.remainingCalls}건$rateHint"
+            App.scanHistory.recordScheduledRun(
+                ScheduledRunLog(
+                    runAtMs = System.currentTimeMillis(),
+                    startDateKey = DateUtils.todayKey(),
+                    endDateKey = DateUtils.todayKey(),
+                    totalDays = 0,
+                    successDays = cont.summarizedDays,
+                    dataDays = cont.summarizedDays,
+                    failedDays = 0,
+                    message = contMsg,
+                )
+            )
             postSummaryNotification(
                 "Daylog 통화 녹음 연속 요약 완료",
                 "이번 회차 ${cont.summarizedCalls}건 요약 완료 · 남은 미요약 ${cont.remainingCalls}건$rateHint",

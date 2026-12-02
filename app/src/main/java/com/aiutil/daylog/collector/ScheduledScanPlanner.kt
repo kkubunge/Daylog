@@ -70,6 +70,7 @@ object ScheduledScanPlanner {
     fun toDateScanLog(record: DayRecord, scannedAtMs: Long, isScheduled: Boolean): DateScanLog {
         val paymentCount = record.activities.count { it.type == ActivityType.PAYMENT }
         val callItems = record.activities.filter { it.type == ActivityType.CALL }
+        val audioCalls = callItems.count { it.audioUri.isNotBlank() }
         val summarizedCalls = callItems.count { it.aiCallSummary.isNotBlank() }
         val status = if (record.hasAnyData) ScanStatus.SUCCESS else ScanStatus.EMPTY
         return DateScanLog(
@@ -81,7 +82,9 @@ object ScheduledScanPlanner {
             photoCount = record.photos.size,
             paymentCount = paymentCount,
             callCount = callItems.size,
+            audioCallCount = audioCalls,
             summarizedCallCount = summarizedCalls,
+            hasDaySummary = record.aiSummary.isNotBlank(),
             activityCount = record.activities.size,
         )
     }

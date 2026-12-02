@@ -72,6 +72,7 @@ import com.aiutil.daylog.BuildConfig
 import com.aiutil.daylog.model.AppErrorLogEntry
 import com.aiutil.daylog.model.AppLogLevel
 import com.aiutil.daylog.model.DateScanLog
+import com.aiutil.daylog.model.DayRecord
 import com.aiutil.daylog.model.DaylogSettings
 import com.aiutil.daylog.model.PermissionStatus
 import com.aiutil.daylog.model.SavedPlaceAlias
@@ -165,6 +166,7 @@ fun SettingsSheet(
     aliases: List<SavedPlaceAlias> = emptyList(),
     scanLogsByDate: Map<String, DateScanLog> = emptyMap(),
     scheduledRuns: List<ScheduledRunLog> = emptyList(),
+    recordsByDate: Map<String, DayRecord> = emptyMap(),
     errorLogs: List<AppErrorLogEntry> = emptyList(),
     updateState: UpdateUiState = UpdateUiState.Idle,
     onClearErrorLogs: () -> Unit = {},
@@ -373,6 +375,7 @@ fun SettingsSheet(
                                     todayKey = todayKey,
                                     scanLogsByDate = scanLogsByDate,
                                     scheduledRuns = scheduledRuns,
+                                    recordsByDate = recordsByDate,
                                 )
                             }
                         }

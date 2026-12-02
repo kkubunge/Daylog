@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.aiutil.daylog.App
+import com.aiutil.daylog.collector.ScheduledScanPlanner
 import com.aiutil.daylog.collector.ScheduledScanScheduler
 import com.aiutil.daylog.data.AppLogger
 import com.aiutil.daylog.location.LocationTrackerService
@@ -332,6 +333,17 @@ fun AppRoot(
                 val summary = App.gemini.summarizeDayFacts(rec, settings.geminiApiKey)
                 if (summary != null) {
                     App.daylogs.updateAiSummary(dateKey, summary)
+                    App.daylogs.getRecord(dateKey)?.let { latest ->
+                        App.scanHistory.recordScanResults(
+                            listOf(
+                                ScheduledScanPlanner.toDateScanLog(
+                                    record = latest,
+                                    scannedAtMs = System.currentTimeMillis(),
+                                    isScheduled = false,
+                                )
+                            )
+                        )
+                    }
                 } else {
                     AppLogger.warn("Gemini", "하루 AI 브리핑 생성 실패 ($dateKey)")
                     snackbarHostState.showSnackbar("AI 요약 생성에 실패했습니다. API 키와 네트워크를 확인해 주세요.")
@@ -474,6 +486,17 @@ fun AppRoot(
                 val summary = result.summary
                 if (summary != null) {
                     App.daylogs.updateCallAiSummary(item.dateKey, item.id, summary)
+                    App.daylogs.getRecord(item.dateKey)?.let { latest ->
+                        App.scanHistory.recordScanResults(
+                            listOf(
+                                ScheduledScanPlanner.toDateScanLog(
+                                    record = latest,
+                                    scannedAtMs = System.currentTimeMillis(),
+                                    isScheduled = false,
+                                )
+                            )
+                        )
+                    }
                     snackbarHostState.showSnackbar("${item.title} 통화 녹음을 요약했습니다.")
                 } else {
                     val reason = result.errorMessage?.takeIf { it.isNotBlank() }
@@ -874,6 +897,7 @@ fun AppRoot(
                 aliases = aliases,
                 scanLogsByDate = scanLogsByDate,
                 scheduledRuns = scheduledRuns,
+                recordsByDate = recordsByDate,
                 errorLogs = errorLogs,
                 updateState = updateState,
                 onClearErrorLogs = {

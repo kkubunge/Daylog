@@ -300,7 +300,9 @@ data class DateScanLog(
     val photoCount: Int = 0,
     val paymentCount: Int = 0,
     val callCount: Int = 0,
+    val audioCallCount: Int = 0,
     val summarizedCallCount: Int = 0,
+    val hasDaySummary: Boolean = false,
     val activityCount: Int = 0,
     val errorMessage: String = "",
 )

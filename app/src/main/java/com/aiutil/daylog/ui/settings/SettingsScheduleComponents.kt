@@ -56,9 +56,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.aiutil.daylog.collector.ScheduledScanPlanner
+import com.aiutil.daylog.model.ActivityType
 import com.aiutil.daylog.model.DateScanLog
+import com.aiutil.daylog.model.DayRecord
 import com.aiutil.daylog.model.DaylogSettings
 import com.aiutil.daylog.model.ScanStatus
 import com.aiutil.daylog.model.ScheduledRunLog
@@ -67,6 +71,8 @@ import java.util.Locale
 
 private val ScanSuccessGreen = Color(0xFF2E7D32)
 private val ScanFailedRed = Color(0xFFC62828)
+private val ScanCallDoneBlue = Color(0xFF2563EB)
+private val ScanCallPendingAmber = Color(0xFFD97706)
 
 /**
  * 매일 정해진 시각에 과거 데이터를 지정 일수씩 백그라운드로 불러오는 예약 설정 컨텐츠.
@@ -383,14 +389,42 @@ fun ScheduledAutoScanCard(
     }
 }
 
+private data class DayCallSummaryStat(
+    val callCount: Int,
+    val audioCallCount: Int,
+    val summarizedCallCount: Int,
+    val hasDaySummary: Boolean,
+) {
+    val pendingCallCount: Int
+        get() = (audioCallCount - summarizedCallCount).coerceAtLeast(0)
+}
+
+private fun resolveDayCallSummaryStat(
+    log: DateScanLog?,
+    record: DayRecord?,
+): DayCallSummaryStat {
+    val recordCalls = record?.activities?.filter { it.type == ActivityType.CALL }.orEmpty()
+    val recCallCount = recordCalls.size
+    val recAudioCount = recordCalls.count { it.audioUri.isNotBlank() }
+    val recSummarizedCount = recordCalls.count { it.aiCallSummary.isNotBlank() }
+
+    return DayCallSummaryStat(
+        callCount = maxOf(log?.callCount ?: 0, recCallCount),
+        audioCallCount = if (record != null) recAudioCount else (log?.audioCallCount ?: 0),
+        summarizedCallCount = if (record != null) recSummarizedCount else (log?.summarizedCallCount ?: 0),
+        hasDaySummary = (record?.aiSummary?.isNotBlank() == true) || (log?.hasDaySummary == true),
+    )
+}
+
 /**
- * 설정 화면 내부에 표시되는 월별 데이터 불러오기(스캔) 성공/실패 현황 달력 카드.
+ * 설정 화면 내부에 표시되는 월별 데이터 불러오기(스캔) 성공/실패 및 통화 요약 현황 달력 카드.
  */
 @Composable
 fun ScanStatusCalendarCard(
     todayKey: String,
     scanLogsByDate: Map<String, DateScanLog>,
     scheduledRuns: List<ScheduledRunLog>,
+    recordsByDate: Map<String, DayRecord> = emptyMap(),
 ) {
     val initYm = remember(todayKey) { DateUtils.yearMonthOf(todayKey) }
     var viewYear by remember { mutableIntStateOf(initYm.first) }
@@ -405,9 +439,16 @@ fun ScanStatusCalendarCard(
     val monthLogs = remember(monthKeys, scanLogsByDate) {
         monthKeys.mapNotNull { scanLogsByDate[it] }
     }
+    val monthCallStats = remember(monthKeys, scanLogsByDate, recordsByDate) {
+        monthKeys.associateWith { key ->
+            resolveDayCallSummaryStat(scanLogsByDate[key], recordsByDate[key])
+        }
+    }
     val successCount = monthLogs.count { it.status == ScanStatus.SUCCESS }
     val emptyCount = monthLogs.count { it.status == ScanStatus.EMPTY }
     val failedCount = monthLogs.count { it.status == ScanStatus.FAILED }
+    val monthSummarizedCalls = monthCallStats.values.sumOf { it.summarizedCallCount }
+    val monthPendingCalls = monthCallStats.values.sumOf { it.pendingCallCount }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -432,11 +473,15 @@ fun ScanStatusCalendarCard(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                     )
+                    val callHeaderPart = buildString {
+                        if (monthSummarizedCalls > 0) append(" · 통화요약 ${monthSummarizedCalls}건")
+                        if (monthPendingCalls > 0) append(" · 대기 ${monthPendingCalls}건")
+                    }
                     Text(
-                        text = if (scanLogsByDate.isEmpty()) {
+                        text = if (scanLogsByDate.isEmpty() && recordsByDate.isEmpty()) {
                             "아직 수집 기록이 없습니다"
                         } else {
-                            "${viewMonth}월 성공 $successCount · 빈날 $emptyCount · 실패 $failedCount"
+                            "${viewMonth}월 성공 $successCount · 빈날 $emptyCount · 실패 $failedCount$callHeaderPart"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -494,19 +539,25 @@ fun ScanStatusCalendarCard(
                 }
 
                 Text(
-                    text = "성공 $successCount · 빈날 $emptyCount · 실패 $failedCount",
+                    text = "성공 $successCount · 요약 ${monthSummarizedCalls}건" +
+                        if (monthPendingCalls > 0) " · 대기 ${monthPendingCalls}건" else "",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
-            // 범례
+            // 범례 (수집 상태 + 통화 요약 상태)
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 LegendDotLabel(color = ScanSuccessGreen, label = "성공(데이터)")
-                LegendDotLabel(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f), label = "성공(빈날)")
+                LegendDotLabel(color = ScanCallDoneBlue, label = "통화요약 완료")
+                LegendDotLabel(color = ScanCallPendingAmber, label = "통화요약 대기")
+                LegendDotLabel(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f), label = "빈날")
                 LegendDotLabel(color = ScanFailedRed, label = "실패")
             }
 
@@ -543,6 +594,8 @@ fun ScanStatusCalendarCard(
                                 Spacer(modifier = Modifier.weight(1f).aspectRatio(1f))
                             } else {
                                 val log = scanLogsByDate[key]
+                                val callStat = monthCallStats[key]
+                                    ?: resolveDayCallSummaryStat(log, recordsByDate[key])
                                 val isSelected = key == selectedDateKey
                                 val dayNum = key.takeLast(2).toIntOrNull()?.toString().orEmpty()
                                 val dotColor = when (log?.status) {
@@ -577,23 +630,56 @@ fun ScanStatusCalendarCard(
                                         .clickable { selectedDateKey = key },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                    ) {
                                         Text(
                                             text = dayNum,
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = if (key == todayKey || isSelected) FontWeight.Bold else FontWeight.Normal,
                                             color = if (log?.status == ScanStatus.FAILED) ScanFailedRed else MaterialTheme.colorScheme.onSurface,
                                         )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        if (dotColor != null) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(6.dp)
-                                                    .clip(CircleShape)
-                                                    .background(dotColor),
-                                            )
-                                        } else {
-                                            Spacer(modifier = Modifier.height(6.dp))
+                                        Spacer(modifier = Modifier.height(1.dp))
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (dotColor != null) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(5.dp)
+                                                        .clip(CircleShape)
+                                                        .background(dotColor),
+                                                )
+                                            }
+                                            when {
+                                                callStat.pendingCallCount > 0 -> {
+                                                    Text(
+                                                        text = "${callStat.summarizedCallCount}/${callStat.audioCallCount}",
+                                                        fontSize = 8.sp,
+                                                        lineHeight = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = ScanCallPendingAmber,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Clip,
+                                                    )
+                                                }
+                                                callStat.summarizedCallCount > 0 -> {
+                                                    Text(
+                                                        text = "요${callStat.summarizedCallCount}",
+                                                        fontSize = 8.sp,
+                                                        lineHeight = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = ScanCallDoneBlue,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Clip,
+                                                    )
+                                                }
+                                                dotColor == null -> {
+                                                    Spacer(modifier = Modifier.height(6.dp))
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -603,8 +689,10 @@ fun ScanStatusCalendarCard(
                 }
             }
 
-            // 선택한 날짜의 상세 성공 여부 표시
+            // 선택한 날짜의 상세 성공 여부 + 통화 요약 이력 표시
             val selectedLog = scanLogsByDate[selectedDateKey]
+            val selectedRec = recordsByDate[selectedDateKey]
+            val selectedCallStat = resolveDayCallSummaryStat(selectedLog, selectedRec)
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                 shape = RoundedCornerShape(10.dp),
@@ -612,17 +700,19 @@ fun ScanStatusCalendarCard(
             ) {
                 Column(
                     modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (selectedLog == null) {
+                    if (selectedLog == null && selectedRec == null) {
                         Text(
                             text = "${DateUtils.formatKoreanDate(selectedDateKey)} · 아직 조회 기록 없음",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
-                        val modeLabel = if (selectedLog.isScheduled) "백그라운드 예약" else "직접 조회"
-                        val statusColor = when (selectedLog.status) {
+                        val effectiveStatus = selectedLog?.status
+                            ?: if (selectedRec?.hasAnyData == true) ScanStatus.SUCCESS else ScanStatus.EMPTY
+                        val modeLabel = if (selectedLog?.isScheduled == true) "백그라운드 예약" else "직접 조회"
+                        val statusColor = when (effectiveStatus) {
                             ScanStatus.SUCCESS -> ScanSuccessGreen
                             ScanStatus.FAILED -> ScanFailedRed
                             ScanStatus.EMPTY -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -633,33 +723,56 @@ fun ScanStatusCalendarCard(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = "${DateUtils.formatShortKoreanDate(selectedDateKey)} · ${selectedLog.status.label}",
+                                text = "${DateUtils.formatShortKoreanDate(selectedDateKey)} · ${effectiveStatus.label}",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = statusColor,
                             )
-                            Text(
-                                text = "$modeLabel · ${DateUtils.formatTimeHm(selectedLog.scannedAtMs)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            if (selectedLog != null) {
+                                Text(
+                                    text = "$modeLabel · ${DateUtils.formatTimeHm(selectedLog.scannedAtMs)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
-                        if (selectedLog.status == ScanStatus.FAILED) {
+                        if (selectedLog?.status == ScanStatus.FAILED) {
                             Text(
                                 text = "사유: ${selectedLog.errorMessage.ifBlank { "알 수 없는 오류" }}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ScanFailedRed,
                             )
                         } else {
-                            val callStat = if (selectedLog.summarizedCallCount > 0) {
-                                "통화 ${selectedLog.callCount}(요약 ${selectedLog.summarizedCallCount})"
-                            } else {
-                                "통화 ${selectedLog.callCount}"
-                            }
+                            val placeCnt = selectedLog?.placeCount ?: selectedRec?.places?.size ?: 0
+                            val photoCnt = selectedLog?.photoCount ?: selectedRec?.photos?.size ?: 0
+                            val payCnt = selectedLog?.paymentCount
+                                ?: selectedRec?.activities?.count { it.type == ActivityType.PAYMENT }
+                                ?: 0
+                            val actCnt = selectedLog?.activityCount ?: selectedRec?.activities?.size ?: 0
                             Text(
-                                text = "장소 ${selectedLog.placeCount} · 사진 ${selectedLog.photoCount} · $callStat · 결제 ${selectedLog.paymentCount} · 활동 ${selectedLog.activityCount}",
+                                text = "장소 ${placeCnt} · 사진 ${photoCnt} · 통화 ${selectedCallStat.callCount} · 결제 ${payCnt} · 활동 ${actCnt}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+
+                            val callSummaryColor = when {
+                                selectedCallStat.pendingCallCount > 0 -> ScanCallPendingAmber
+                                selectedCallStat.summarizedCallCount > 0 -> ScanCallDoneBlue
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            val callStatusTag = when {
+                                selectedCallStat.audioCallCount == 0 && selectedCallStat.summarizedCallCount == 0 ->
+                                    "녹음 파일 없음"
+                                selectedCallStat.pendingCallCount > 0 ->
+                                    "대기 ${selectedCallStat.pendingCallCount}건"
+                                else -> "모두 요약 완료"
+                            }
+                            val dayAiTag = if (selectedCallStat.hasDaySummary) "일일 브리핑 완료" else "일일 브리핑 미생성"
+                            Text(
+                                text = "통화요약: 녹음 ${selectedCallStat.audioCallCount}건 중 ${selectedCallStat.summarizedCallCount}건 완료 ($callStatusTag) · $dayAiTag",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = callSummaryColor,
                             )
                         }
                     }

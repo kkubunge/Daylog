@@ -59,6 +59,7 @@ class ScheduledScanPlannerTest {
     fun `스캔 결과 로그 생성 시 통화 건수와 AI 요약 완료 통화 건수를 함께 집계한다`() {
         val rec = DayRecord(
             dateKey = "2026-11-20",
+            aiSummary = "• 오전 회의 및 팀장님 통화 완료",
             activities = listOf(
                 ActivityItem(
                     id = "c1",
@@ -75,13 +76,24 @@ class ScheduledScanPlannerTest {
                     dateKey = "2026-11-20",
                     timestampMs = 1_700_000_100_000L,
                     type = ActivityType.CALL,
+                    title = "이대리",
+                    detail = "발신 · 2분 · 녹음 있음(ixio)",
+                    audioUri = "content://media/external/audio/media/2",
+                ),
+                ActivityItem(
+                    id = "c3",
+                    dateKey = "2026-11-20",
+                    timestampMs = 1_700_000_200_000L,
+                    type = ActivityType.CALL,
                     title = "홍길동",
                     detail = "발신 · 30초",
                 ),
             ),
         )
         val log = ScheduledScanPlanner.toDateScanLog(rec, scannedAtMs = 1_700_000_500_000L, isScheduled = true)
-        assertEquals(2, log.callCount)
+        assertEquals(3, log.callCount)
+        assertEquals(2, log.audioCallCount)
         assertEquals(1, log.summarizedCallCount)
+        assertTrue(log.hasDaySummary)
     }
 }
