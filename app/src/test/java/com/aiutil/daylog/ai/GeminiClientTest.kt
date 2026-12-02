@@ -208,4 +208,37 @@ class GeminiClientTest {
         val selectedForAq = selectEndpointsForApiKey(rawAq, "AQ.AbCdEf123")
         assertTrue(selectedForAq.first().contains("generativelanguage.googleapis.com"))
     }
+
+    @Test
+    fun `429 응답에서 Retry-After와 일일 한도 초과 여부를 정확히 파싱하고 기본 65초를 적용한다`() {
+        val minuteBody = """
+            {
+              "error": {
+                "code": 429,
+                "message": "Quota exceeded for RequestsPerMinute. Please retry in 42.5s."
+              }
+            }
+        """.trimIndent()
+        val minuteHint = parseRateLimitHint(null, minuteBody)
+        assertFalse(minuteHint.isDailyQuota)
+        assertEquals(44_500L, minuteHint.waitMs)
+
+        val headerHint = parseRateLimitHint("60", null)
+        assertFalse(headerHint.isDailyQuota)
+        assertEquals(62_000L, headerHint.waitMs)
+
+        val defaultHint = parseRateLimitHint(null, """{"error":{"message":"RESOURCE_EXHAUSTED"}}""")
+        assertFalse(defaultHint.isDailyQuota)
+        assertEquals(DEFAULT_RPM_COOLDOWN_MS, defaultHint.waitMs)
+
+        val dailyBody = """
+            {
+              "error": {
+                "message": "Quota exceeded for GenerateRequestsPerDayPerProjectPerModel"
+              }
+            }
+        """.trimIndent()
+        val dailyHint = parseRateLimitHint(null, dailyBody)
+        assertTrue(dailyHint.isDailyQuota)
+    }
 }

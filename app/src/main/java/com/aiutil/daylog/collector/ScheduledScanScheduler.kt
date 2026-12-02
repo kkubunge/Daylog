@@ -72,7 +72,7 @@ object ScheduledScanScheduler {
     fun enqueueSummaryContinuation(
         context: Context,
         requireWifi: Boolean,
-        delaySeconds: Long = 20L,
+        delaySeconds: Long = 30L,
         round: Int = 1,
     ) {
         val constraints = Constraints.Builder()

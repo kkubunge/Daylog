@@ -168,7 +168,7 @@ class ScheduledScanWorker(
             ScheduledScanScheduler.enqueueSummaryContinuation(
                 context = applicationContext,
                 requireWifi = settings.autoAiWifiOnly,
-                delaySeconds = 20L,
+                delaySeconds = 30L,
                 round = 1,
             )
         }
@@ -217,7 +217,7 @@ class ScheduledScanWorker(
             ScheduledScanScheduler.enqueueSummaryContinuation(
                 context = applicationContext,
                 requireWifi = settings.autoAiWifiOnly,
-                delaySeconds = 20L,
+                delaySeconds = 30L,
                 round = currentRound + 1,
             )
         } else {

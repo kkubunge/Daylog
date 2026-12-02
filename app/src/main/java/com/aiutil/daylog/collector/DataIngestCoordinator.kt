@@ -471,7 +471,7 @@ class DataIngestCoordinator(
                 ScheduledScanScheduler.enqueueSummaryContinuation(
                     context = appContext,
                     requireWifi = curSettings.autoAiWifiOnly,
-                    delaySeconds = 15L,
+                    delaySeconds = 30L,
                     round = 1,
                 )
             }
@@ -672,7 +672,7 @@ class DataIngestCoordinator(
                 ScheduledScanScheduler.enqueueSummaryContinuation(
                     context = appContext,
                     requireWifi = curSettings.autoAiWifiOnly,
-                    delaySeconds = 15L,
+                    delaySeconds = 30L,
                     round = 1,
                 )
             }

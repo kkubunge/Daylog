@@ -53,6 +53,8 @@ data class CallRecordingSummaryResult(
     val errorMessage: String? = null,
     val detail: String = "",
     val isRateLimited: Boolean = false,
+    val retryAfterMs: Long = 0L,
+    val isDailyQuota: Boolean = false,
 )
 
 /**
@@ -503,6 +505,8 @@ class GeminiClient {
                     summary = null,
                     errorMessage = genAttempt.errorMessage ?: "대용량 오디오 AI 요약 응답을 받지 못했습니다.",
                     isRateLimited = genAttempt.isRateLimited,
+                    retryAfterMs = genAttempt.retryAfterMs,
+                    isDailyQuota = genAttempt.isDailyQuota,
                 )
             }
         } finally {
@@ -540,6 +544,8 @@ class GeminiClient {
                 summary = null,
                 errorMessage = genAttempt.errorMessage ?: "통화 녹음 AI 요약 응답을 받지 못했습니다.",
                 isRateLimited = genAttempt.isRateLimited,
+                retryAfterMs = genAttempt.retryAfterMs,
+                isDailyQuota = genAttempt.isDailyQuota,
             )
         }
     }
@@ -910,35 +916,57 @@ class GeminiClient {
         if (pending.isEmpty()) return@withContext 0
 
         var done = 0
-        var consecutiveRateLimits = 0
+        var minuteCooldownCount = 0
+        val maxMinuteCooldowns = 2
         for (idx in pending.indices) {
             val (dateKey, call) = pending[idx]
             onProgress?.invoke(done, pending.size, call.title)
-            val result = summarizeCallRecordingWithDiagnostic(
+            var result = summarizeCallRecordingWithDiagnostic(
                 context = context,
                 audioUri = call.audioUri,
                 callerTitle = call.title,
                 apiKey = cleanKey,
                 callDetail = call.detail,
             )
+            if (result.summary.isNullOrBlank() && result.isRateLimited && !result.isDailyQuota && minuteCooldownCount < maxMinuteCooldowns) {
+                // 분당 할당량(RPM/TPM) 초과 시 4초 대신 서버 안내 시간(기본 65초)만큼 확실히 대기 후 1회 재시도
+                val waitMs = result.retryAfterMs.coerceIn(15_000L, 75_000L)
+                val waitSec = (waitMs / 1000L).toInt()
+                minuteCooldownCount++
+                onProgress?.invoke(done, pending.size, "할당량 대기 ${waitSec}초 후 재시도 · ${call.title}")
+                AppLogger.info(
+                    category = "통화요약",
+                    message = "분당 할당량(429) 도달 · ${waitSec}초 대기 후 재시도 (${minuteCooldownCount}/${maxMinuteCooldowns})",
+                    detail = "caller=${call.title}, completed=$done/${pending.size}",
+                )
+                delay(waitMs)
+                result = summarizeCallRecordingWithDiagnostic(
+                    context = context,
+                    audioUri = call.audioUri,
+                    callerTitle = call.title,
+                    apiKey = cleanKey,
+                    callDetail = call.detail,
+                )
+            }
+
             val summary = result.summary
             if (!summary.isNullOrBlank()) {
                 onSummarized(dateKey, call.id, summary)
                 done++
-                consecutiveRateLimits = 0
             } else if (result.isRateLimited) {
-                consecutiveRateLimits++
-                if (consecutiveRateLimits >= 2) {
-                    AppLogger.warn(
-                        category = "통화요약",
-                        message = "Gemini API 할당량 초과(429)로 남은 통화 요약을 중단하고 다음 실행으로 이월합니다.",
-                        detail = "completed=$done/${pending.size}, stoppedAt=${call.title}",
-                    )
-                    onRateLimited?.invoke()
-                    break
+                val reasonLabel = if (result.isDailyQuota) {
+                    "일일 API 할당량(RPD) 초과로 남은 통화 요약을 다음 날로 이월합니다."
+                } else {
+                    "API 할당량 초과(429)가 지속되어 남은 통화 요약을 다음 실행으로 이월합니다."
                 }
+                AppLogger.warn(
+                    category = "통화요약",
+                    message = reasonLabel,
+                    detail = "completed=$done/${pending.size}, stoppedAt=${call.title}, cooldownUsed=$minuteCooldownCount",
+                )
+                onRateLimited?.invoke()
+                break
             } else {
-                consecutiveRateLimits = 0
                 onAttemptFailed?.invoke(call.id)
             }
             if (idx < pending.lastIndex) {
@@ -973,11 +1001,14 @@ class GeminiClient {
             .take(maxDays)
 
         var done = 0
-        for (rec in targets) {
+        targets.forEachIndexed { idx, rec ->
             val summary = summarizeDayFacts(rec, cleanKey)
             if (!summary.isNullOrBlank()) {
                 onDaySummarized(rec.dateKey, summary)
                 done++
+            }
+            if (idx < targets.lastIndex) {
+                delay(1_000L)
             }
         }
         done
@@ -1018,6 +1049,8 @@ class GeminiClient {
         val text: String?,
         val errorMessage: String? = null,
         val isRateLimited: Boolean = false,
+        val retryAfterMs: Long = 0L,
+        val isDailyQuota: Boolean = false,
     )
 
     private fun callGeminiGenerateContent(
@@ -1047,6 +1080,8 @@ class GeminiClient {
         var bestError: String? = null
         var bestErrorPriority = -1
         var sawAnyRateLimit = false
+        var bestRetryAfterMs = 0L
+        var sawDailyQuota = false
         val endpointLogs = mutableListOf<String>()
 
         fun recordError(url: String, code: Int?, message: String) {
@@ -1069,7 +1104,8 @@ class GeminiClient {
         }
 
         repeat(2) { attempt ->
-            var sawRateLimitOrServerBusy = false
+            var sawRetryableShortDelay = false
+            var shortRetryWaitMs = 3_000L
             for (url in urls) {
                 try {
                     val request = Request.Builder()
@@ -1079,8 +1115,21 @@ class GeminiClient {
                         .build()
                     client.newCall(request).execute().use { resp ->
                         val raw = runCatching { resp.body?.string() }.getOrNull()
-                        if (resp.code == 429 || resp.code == 503) {
-                            sawRateLimitOrServerBusy = true
+                        if (resp.code == 429) {
+                            val hint = parseRateLimitHint(resp.header("Retry-After"), raw)
+                            if (hint.isDailyQuota) sawDailyQuota = true
+                            if (bestRetryAfterMs == 0L || hint.waitMs < bestRetryAfterMs) {
+                                bestRetryAfterMs = hint.waitMs
+                            }
+                            if (!hint.isDailyQuota && hint.waitMs <= 12_000L) {
+                                sawRetryableShortDelay = true
+                                shortRetryWaitMs = minOf(shortRetryWaitMs, hint.waitMs).coerceAtLeast(2_000L)
+                            }
+                            recordError(url, resp.code, parseGeminiApiError(resp.code, raw))
+                            return@use
+                        }
+                        if (resp.code == 503) {
+                            sawRetryableShortDelay = true
                             recordError(url, resp.code, parseGeminiApiError(resp.code, raw))
                             return@use
                         }
@@ -1098,24 +1147,46 @@ class GeminiClient {
                     recordError(url, null, describeNetworkOrIoException(t))
                 }
             }
-            if (!sawRateLimitOrServerBusy || attempt >= 1) {
+            if (!sawRetryableShortDelay || attempt >= 1) {
                 val finalErr = bestError ?: "AI 서버 응답을 받지 못했습니다."
+                val resolvedWaitMs = if (sawAnyRateLimit) {
+                    bestRetryAfterMs.takeIf { it > 0L } ?: DEFAULT_RPM_COOLDOWN_MS
+                } else {
+                    0L
+                }
                 AppLogger.error(
                     category = "Gemini",
                     message = finalErr,
                     detail = endpointLogs.joinToString("\n"),
                 )
-                return GenerateContentAttempt(null, finalErr, isRateLimited = sawAnyRateLimit)
+                return GenerateContentAttempt(
+                    text = null,
+                    errorMessage = finalErr,
+                    isRateLimited = sawAnyRateLimit,
+                    retryAfterMs = resolvedWaitMs,
+                    isDailyQuota = sawDailyQuota,
+                )
             }
-            runCatching { Thread.sleep(4_000L) }
+            runCatching { Thread.sleep(shortRetryWaitMs) }
         }
         val fallbackErr = bestError ?: "AI 서버 응답을 받지 못했습니다."
+        val fallbackWaitMs = if (sawAnyRateLimit) {
+            bestRetryAfterMs.takeIf { it > 0L } ?: DEFAULT_RPM_COOLDOWN_MS
+        } else {
+            0L
+        }
         AppLogger.error(
             category = "Gemini",
             message = fallbackErr,
             detail = endpointLogs.joinToString("\n"),
         )
-        return GenerateContentAttempt(null, fallbackErr, isRateLimited = sawAnyRateLimit)
+        return GenerateContentAttempt(
+            text = null,
+            errorMessage = fallbackErr,
+            isRateLimited = sawAnyRateLimit,
+            retryAfterMs = fallbackWaitMs,
+            isDailyQuota = sawDailyQuota,
+        )
     }
 
     private fun extractGeminiText(responseBody: String): String? {
@@ -1422,6 +1493,42 @@ internal fun buildAudioSummaryRequestBody(
             put("temperature", 0.2)
         })
     }.toString()
+}
+
+internal const val DEFAULT_RPM_COOLDOWN_MS = 65_000L
+
+internal data class RateLimitHint(
+    val waitMs: Long,
+    val isDailyQuota: Boolean,
+)
+
+private val REGEX_RETRY_IN_SECONDS = Regex("retry\\s+in\\s+(\\d+(?:\\.\\d+)?)s", RegexOption.IGNORE_CASE)
+private val REGEX_RETRY_DELAY_SECONDS = Regex("\"retryDelay\"\\s*:\\s*\"(\\d+(?:\\.\\d+)?)s\"", RegexOption.IGNORE_CASE)
+
+/**
+ * Gemini 429 응답의 Retry-After 헤더 또는 에러 본문에서 대기 시간(기본 65초)과 일일 한도 초과 여부를 판별한다.
+ */
+internal fun parseRateLimitHint(retryAfterHeader: String?, rawErrorBody: String?): RateLimitHint {
+    val body = rawErrorBody.orEmpty()
+    val isDaily = listOf(
+        "PerDay",
+        "per day",
+        "RequestsPerDay",
+        "daily",
+    ).any { body.contains(it, ignoreCase = true) }
+
+    val headerSec = retryAfterHeader?.trim()?.toDoubleOrNull()
+    val bodyRetrySec = REGEX_RETRY_IN_SECONDS.find(body)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+        ?: REGEX_RETRY_DELAY_SECONDS.find(body)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+
+    val sec = bodyRetrySec ?: headerSec
+    val waitMs = if (sec != null && sec > 0.0) {
+        // 안내된 대기 시간 + 2초 안전 버퍼
+        ((sec * 1000.0).toLong() + 2_000L).coerceIn(5_000L, 90_000L)
+    } else {
+        DEFAULT_RPM_COOLDOWN_MS
+    }
+    return RateLimitHint(waitMs = waitMs, isDailyQuota = isDaily)
 }
 
 internal fun parseGeminiApiError(httpCode: Int, rawBody: String?): String {
