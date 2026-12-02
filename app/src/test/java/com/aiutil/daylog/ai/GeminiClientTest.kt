@@ -192,7 +192,8 @@ class GeminiClientTest {
             describeNetworkOrIoException(java.net.SocketTimeoutException("timeout")),
         )
         val endpoints = resolveGeminiEndpoints("AQ.test_key_123")
-        assertTrue(endpoints.any { it.contains("aiplatform.googleapis.com") && it.contains("gemini-2.5-flash") })
+        assertTrue(endpoints.any { it.contains("generativelanguage.googleapis.com") && it.contains("gemini-3.8") })
+        assertTrue(endpoints.any { it.contains("aiplatform.googleapis.com") && it.contains("gemini-3.8") })
     }
 
     @Test
@@ -205,6 +206,6 @@ class GeminiClientTest {
 
         val rawAq = resolveGeminiEndpoints("AQ.AbCdEf123")
         val selectedForAq = selectEndpointsForApiKey(rawAq, "AQ.AbCdEf123")
-        assertTrue(selectedForAq.first().contains("aiplatform.googleapis.com"))
+        assertTrue(selectedForAq.first().contains("generativelanguage.googleapis.com"))
     }
 }

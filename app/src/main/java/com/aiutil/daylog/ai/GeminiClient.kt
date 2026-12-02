@@ -52,6 +52,7 @@ data class CallRecordingSummaryResult(
     val summary: String?,
     val errorMessage: String? = null,
     val detail: String = "",
+    val isRateLimited: Boolean = false,
 )
 
 /**
@@ -435,27 +436,7 @@ class GeminiClient {
             )
         }
 
-        // AQ. 형식(Vertex Express) 키는 Google AI Studio Files API를 지원하지 않음
-        if (cleanKey.startsWith("AQ.")) {
-            if (probe.sizeBytes <= 15L * 1024 * 1024) {
-                diagNotes.add("mode=inlineData_AQ_15MB")
-                return summarizeAudioInline(
-                    context = context,
-                    uri = probe.resolvedUri,
-                    maxBytes = 15L * 1024 * 1024,
-                    prompt = prompt,
-                    mimeType = mimeType,
-                    cleanKey = cleanKey,
-                )
-            }
-            val sizeMb = probe.sizeBytes / (1024L * 1024L)
-            return CallRecordingSummaryResult(
-                null,
-                "현재 설정된 AQ. 형식 API 키는 ${sizeMb}MB 대용량 오디오 업로드를 지원하지 않습니다. AIza로 시작하는 Gemini API 키를 사용해 주세요.",
-            )
-        }
-
-        // 12MB 초과 대용량 녹음은 Gemini Files API로 스트리밍 업로드 후 fileData 참조로 요약
+        // 12MB 초과 대용량 녹음은 키 접두사와 무관하게 먼저 Gemini Files API 스트리밍 업로드 시도
         diagNotes.add("mode=filesApiResumable")
         val uploadAttempt = uploadAudioViaFilesApi(
             context = context,
@@ -521,6 +502,7 @@ class GeminiClient {
                 CallRecordingSummaryResult(
                     summary = null,
                     errorMessage = genAttempt.errorMessage ?: "대용량 오디오 AI 요약 응답을 받지 못했습니다.",
+                    isRateLimited = genAttempt.isRateLimited,
                 )
             }
         } finally {
@@ -557,6 +539,7 @@ class GeminiClient {
             CallRecordingSummaryResult(
                 summary = null,
                 errorMessage = genAttempt.errorMessage ?: "통화 녹음 AI 요약 응답을 받지 못했습니다.",
+                isRateLimited = genAttempt.isRateLimited,
             )
         }
     }
@@ -926,7 +909,9 @@ class GeminiClient {
         if (pending.isEmpty()) return@withContext 0
 
         var done = 0
-        pending.forEachIndexed { idx, (dateKey, call) ->
+        var consecutiveRateLimits = 0
+        for (idx in pending.indices) {
+            val (dateKey, call) = pending[idx]
             onProgress?.invoke(done, pending.size, call.title)
             val result = summarizeCallRecordingWithDiagnostic(
                 context = context,
@@ -939,7 +924,19 @@ class GeminiClient {
             if (!summary.isNullOrBlank()) {
                 onSummarized(dateKey, call.id, summary)
                 done++
+                consecutiveRateLimits = 0
+            } else if (result.isRateLimited) {
+                consecutiveRateLimits++
+                if (consecutiveRateLimits >= 2) {
+                    AppLogger.warn(
+                        category = "통화요약",
+                        message = "Gemini API 할당량 초과(429)로 남은 통화 요약을 중단하고 다음 실행으로 이월합니다.",
+                        detail = "completed=$done/${pending.size}, stoppedAt=${call.title}",
+                    )
+                    break
+                }
             } else {
+                consecutiveRateLimits = 0
                 onAttemptFailed?.invoke(call.id)
             }
             if (idx < pending.lastIndex) {
@@ -1018,6 +1015,7 @@ class GeminiClient {
     private data class GenerateContentAttempt(
         val text: String?,
         val errorMessage: String? = null,
+        val isRateLimited: Boolean = false,
     )
 
     private fun callGeminiGenerateContent(
@@ -1040,26 +1038,25 @@ class GeminiClient {
     ): GenerateContentAttempt {
         val cleanKey = rawApiKey.trim()
         if (cleanKey.isEmpty()) return GenerateContentAttempt(null, "API 키가 비어 있습니다.")
-        val isVertexExpressKey = cleanKey.startsWith("AQ.")
         val urls = selectEndpointsForApiKey(endpoints, cleanKey)
         if (urls.isEmpty()) return GenerateContentAttempt(null, "호출 가능한 Gemini 엔드포인트가 없습니다.")
         val mediaType = "application/json; charset=utf-8".toMediaType()
 
         var bestError: String? = null
         var bestErrorPriority = -1
+        var sawAnyRateLimit = false
         val endpointLogs = mutableListOf<String>()
 
         fun recordError(url: String, code: Int?, message: String) {
             val shortHostModel = url.substringAfter("://").substringBefore("?")
             endpointLogs.add("$shortHostModel -> $message")
-            val isExpectedHost = if (isVertexExpressKey) {
-                url.contains("aiplatform.googleapis.com")
-            } else {
-                url.contains("generativelanguage.googleapis.com")
-            }
+            val isGenLangHost = url.contains("generativelanguage.googleapis.com")
+            if (code == 429) sawAnyRateLimit = true
+            // generativelanguage의 429/400/403이 aiplatform의 부수적 403(Agent Platform 비활성)에 덮이지 않도록 우선순위 부여
             val priority = when {
-                isExpectedHost && code != null && code != 404 -> 4
-                isExpectedHost -> 3
+                isGenLangHost && code == 429 -> 6
+                isGenLangHost && code != null && code != 404 -> 5
+                isGenLangHost -> 3
                 code != null && code != 404 -> 2
                 else -> 1
             }
@@ -1106,7 +1103,7 @@ class GeminiClient {
                     message = finalErr,
                     detail = endpointLogs.joinToString("\n"),
                 )
-                return GenerateContentAttempt(null, finalErr)
+                return GenerateContentAttempt(null, finalErr, isRateLimited = sawAnyRateLimit)
             }
             runCatching { Thread.sleep(4_000L) }
         }
@@ -1116,7 +1113,7 @@ class GeminiClient {
             message = fallbackErr,
             detail = endpointLogs.joinToString("\n"),
         )
-        return GenerateContentAttempt(null, fallbackErr)
+        return GenerateContentAttempt(null, fallbackErr, isRateLimited = sawAnyRateLimit)
     }
 
     private fun extractGeminiText(responseBody: String): String? {
@@ -1177,16 +1174,16 @@ internal fun resolveGeminiEndpoints(apiKey: String): List<String> {
     return listOf(
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$encodedKey",
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=$encodedKey",
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$encodedKey",
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8:generateContent?key=$encodedKey",
         "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.5-flash-lite:generateContent?key=$encodedKey",
-        "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=$encodedKey",
+        "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.8:generateContent?key=$encodedKey",
     )
 }
 
 /**
  * API 키 유형에 따라 실제 호출 가능한 엔드포인트 목록을 정제한다.
  * - AIza* (Google AI Studio): Agent Platform(aiplatform) 403 오류를 피하기 위해 generativelanguage만 사용
- * - AQ.* (Vertex Express): aiplatform 엔드포인트를 우선 시도
+ * - AQ.* (최신 Google AI Studio / Express 키): generativelanguage를 먼저 시도한 뒤 필요 시 aiplatform으로 폴백
  */
 internal fun selectEndpointsForApiKey(endpoints: List<String>, rawApiKey: String): List<String> {
     val cleanKey = rawApiKey.trim()
@@ -1195,11 +1192,6 @@ internal fun selectEndpointsForApiKey(endpoints: List<String>, rawApiKey: String
         cleanKey.startsWith("AIza") -> endpoints
             .filter { it.contains("generativelanguage.googleapis.com") }
             .ifEmpty { endpoints }
-        cleanKey.startsWith("AQ.") -> {
-            val aiPlatformFirst = endpoints.filter { it.contains("aiplatform.googleapis.com") }
-            val others = endpoints.filterNot { it.contains("aiplatform.googleapis.com") }
-            (aiPlatformFirst + others).ifEmpty { endpoints }
-        }
         else -> endpoints
     }
 }
