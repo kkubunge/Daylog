@@ -14,8 +14,8 @@ class DataIngestBudgetTest {
         assertEquals(40, resolveBatchCallBudget(isScheduled = false, isWifi = true))
         assertEquals(10, resolveBatchCallBudget(isScheduled = false, isWifi = false))
 
-        assertTrue(resolveDayBriefingBudget(60, isScheduled = true, isWifi = true) >= 180)
-        assertEquals(60, resolveDayBriefingBudget(60, isScheduled = true, isWifi = false))
+        assertEquals(30, resolveDayBriefingBudget(30, isScheduled = true, isWifi = true))
+        assertEquals(30, resolveDayBriefingBudget(30, isScheduled = true, isWifi = false))
         assertEquals(25, resolveCatchUpCallBudget(isWifi = true))
         assertEquals(5, resolveCatchUpCallBudget(isWifi = false))
     }

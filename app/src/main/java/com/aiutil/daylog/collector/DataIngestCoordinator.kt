@@ -276,7 +276,7 @@ class DataIngestCoordinator(
         dateKeys: List<String>,
         isScheduled: Boolean,
         summarizeDayBriefing: Boolean = true,
-        maxDayBriefings: Int = 60,
+        maxDayBriefings: Int = ScheduledScanPlanner.MAX_AUTO_SCAN_CHUNK_DAYS,
         updateUiProgress: Boolean = true,
         onProgressText: ((String) -> Unit)? = null,
     ): BatchIngestResult {
@@ -446,7 +446,7 @@ class DataIngestCoordinator(
     fun launchBatchIngestInAppScope(
         startDateKey: String,
         endDateKey: String,
-        maxDays: Int = 180,
+        maxDays: Int = ScheduledScanPlanner.MAX_AUTO_SCAN_CHUNK_DAYS,
         onCompleted: ((BatchIngestResult, firstKey: String, lastKey: String) -> Unit)? = null,
     ) {
         appScope.launch {
@@ -776,7 +776,7 @@ internal fun resolveBatchCallBudget(isScheduled: Boolean, isWifi: Boolean): Int 
 internal fun resolveDayBriefingBudget(requestedMax: Int, isScheduled: Boolean, isWifi: Boolean): Int {
     if (requestedMax <= 0) return 0
     return if (isScheduled && isWifi) {
-        maxOf(requestedMax, 180)
+        maxOf(requestedMax, ScheduledScanPlanner.MAX_AUTO_SCAN_CHUNK_DAYS)
     } else {
         requestedMax
     }

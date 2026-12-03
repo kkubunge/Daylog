@@ -1,6 +1,7 @@
 package com.aiutil.daylog.data
 
 import android.content.Context
+import com.aiutil.daylog.collector.ScheduledScanPlanner
 import com.aiutil.daylog.model.DaylogSettings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,14 +25,20 @@ class SettingsStore(context: Context) {
 
     private fun loadInitial(): DaylogSettings {
         val raw = prefs.getString(KEY_SETTINGS_JSON, null) ?: return DaylogSettings()
-        return runCatching { json.decodeFromString<DaylogSettings>(raw) }
+        val parsed = runCatching { json.decodeFromString<DaylogSettings>(raw) }
             .getOrDefault(DaylogSettings())
+        return clampSettings(parsed)
     }
 
     fun update(transform: (DaylogSettings) -> DaylogSettings) {
-        val updated = transform(_settings.value)
+        val updated = clampSettings(transform(_settings.value))
         _settings.value = updated
         prefs.edit().putString(KEY_SETTINGS_JSON, json.encodeToString(updated)).apply()
+    }
+
+    private fun clampSettings(value: DaylogSettings): DaylogSettings {
+        val safeChunk = value.autoScanChunkDays.coerceIn(1, ScheduledScanPlanner.MAX_AUTO_SCAN_CHUNK_DAYS)
+        return if (safeChunk == value.autoScanChunkDays) value else value.copy(autoScanChunkDays = safeChunk)
     }
 
     private companion object {

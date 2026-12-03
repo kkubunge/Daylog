@@ -69,6 +69,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aiutil.daylog.BuildConfig
+import com.aiutil.daylog.collector.ScheduledScanPlanner
 import com.aiutil.daylog.model.AppErrorLogEntry
 import com.aiutil.daylog.model.AppLogLevel
 import com.aiutil.daylog.model.DateScanLog
@@ -495,6 +496,7 @@ fun SettingsSheet(
     }
 
     if (showRangePicker) {
+        val maxBatchDays = ScheduledScanPlanner.MAX_AUTO_SCAN_CHUNK_DAYS
         val todayUtcMillis = remember(todayKey) { DateUtils.dateKeyToUtcMillis(todayKey) }
         val rangeState = rememberDateRangePickerState(
             initialSelectedStartDateMillis = DateUtils.dateKeyToUtcMillis(batchStartKey),
@@ -503,27 +505,32 @@ fun SettingsSheet(
                 override fun isSelectableDate(utcTimeMillis: Long): Boolean = utcTimeMillis <= todayUtcMillis
             },
         )
+        val rawStartMillis = rangeState.selectedStartDateMillis
+        val rawEndMillis = rangeState.selectedEndDateMillis ?: rawStartMillis
+        val orderedPair = if (rawStartMillis != null && rawEndMillis != null) {
+            val sKey = DateUtils.utcMillisToDateKey(rawStartMillis)
+            val eKey = DateUtils.utcMillisToDateKey(rawEndMillis)
+            if (sKey <= eKey) sKey to eKey else eKey to sKey
+        } else {
+            null
+        }
+        val pickedSpanDays = orderedPair?.let { (s, e) ->
+            DateUtils.dateKeysBetween(s, e, maxDays = 400).size
+        } ?: 0
+        val isSpanValid = pickedSpanDays in 1..maxBatchDays
+
         DatePickerDialog(
             onDismissRequest = { showRangePicker = false },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val sMillis = rangeState.selectedStartDateMillis
-                        val eMillis = rangeState.selectedEndDateMillis ?: sMillis
-                        if (sMillis != null && eMillis != null) {
-                            val sKey = DateUtils.utcMillisToDateKey(sMillis)
-                            val eKey = DateUtils.utcMillisToDateKey(eMillis)
-                            if (sKey <= eKey) {
-                                batchStartKey = sKey
-                                batchEndKey = eKey
-                            } else {
-                                batchStartKey = eKey
-                                batchEndKey = sKey
-                            }
+                        if (orderedPair != null && isSpanValid) {
+                            batchStartKey = orderedPair.first
+                            batchEndKey = orderedPair.second
                         }
                         showRangePicker = false
                     },
-                    enabled = rangeState.selectedStartDateMillis != null,
+                    enabled = isSpanValid,
                 ) {
                     Text("적용")
                 }
@@ -536,20 +543,30 @@ fun SettingsSheet(
                 state = rangeState,
                 title = {
                     Text(
-                        text = "불러올 시작일과 종료일 선택 (최대 180일)",
+                        text = "불러올 시작일과 종료일 선택 (최대 ${maxBatchDays}일)",
                         style = MaterialTheme.typography.labelLarge,
                         modifier = Modifier.padding(start = 24.dp, top = 16.dp, end = 12.dp),
                     )
                 },
                 headline = {
-                    val sLabel = rangeState.selectedStartDateMillis?.let { DateUtils.utcMillisToDateKey(it) } ?: "시작일"
-                    val eLabel = rangeState.selectedEndDateMillis?.let { DateUtils.utcMillisToDateKey(it) } ?: "종료일"
-                    Text(
-                        text = "$sLabel ~ $eLabel",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(start = 24.dp, end = 12.dp, bottom = 12.dp),
-                    )
+                    val sLabel = orderedPair?.first ?: "시작일"
+                    val eLabel = orderedPair?.second ?: "종료일"
+                    val overLimit = pickedSpanDays > maxBatchDays
+                    Column(modifier = Modifier.padding(start = 24.dp, end = 12.dp, bottom = 12.dp)) {
+                        Text(
+                            text = if (pickedSpanDays > 0) "$sLabel ~ $eLabel (${pickedSpanDays}일)" else "$sLabel ~ $eLabel",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (overLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (overLimit) {
+                            Text(
+                                text = "무료 API 키 보호를 위해 최대 ${maxBatchDays}일까지만 설정할 수 있습니다.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1403,19 +1420,22 @@ private fun BatchScanSubPage(
             HorizontalDivider()
 
             if (!scheduleMode) {
+                val maxBatchDays = ScheduledScanPlanner.MAX_AUTO_SCAN_CHUNK_DAYS
                 Text(
-                    text = "기간을 골라 사진·통화(녹음 AI 요약 포함)·문자·달력을 한 번에 불러옵니다 (최대 180일).",
+                    text = "기간을 골라 사진·통화(녹음 AI 요약 포함)·문자·달력을 한 번에 불러옵니다 (최대 ${maxBatchDays}일).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
                 val presets = remember(todayKey) {
+                    val thisMonthStart = DateUtils.startOfMonthKey(todayKey, 0)
+                    val cappedMonthStart = maxOf(thisMonthStart, DateUtils.daysAgoKey(todayKey, maxBatchDays - 1))
                     listOf(
                         "7일" to (DateUtils.daysAgoKey(todayKey, 6) to todayKey),
+                        "14일" to (DateUtils.daysAgoKey(todayKey, 13) to todayKey),
+                        "21일" to (DateUtils.daysAgoKey(todayKey, 20) to todayKey),
                         "30일" to (DateUtils.daysAgoKey(todayKey, 29) to todayKey),
-                        "이번 달" to (DateUtils.startOfMonthKey(todayKey, 0) to todayKey),
-                        "지난 달" to (DateUtils.startOfMonthKey(todayKey, 1) to DateUtils.endOfMonthKey(todayKey, 1)),
-                        "90일" to (DateUtils.daysAgoKey(todayKey, 89) to todayKey),
+                        "이번 달" to (cappedMonthStart to todayKey),
                     )
                 }
                 Row(
@@ -1440,7 +1460,7 @@ private fun BatchScanSubPage(
                 }
 
                 val selectedDaysCount = remember(batchStartKey, batchEndKey) {
-                    DateUtils.dateKeysBetween(batchStartKey, batchEndKey, maxDays = 180).size
+                    DateUtils.dateKeysBetween(batchStartKey, batchEndKey, maxDays = maxBatchDays).size
                 }
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),

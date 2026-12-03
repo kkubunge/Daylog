@@ -253,7 +253,7 @@ data class DaylogSettings(
     val autoScanHour: Int = 2,
     val autoScanMinute: Int = 0,
     val autoScanStartDateKey: String = "",
-    val autoScanChunkDays: Int = 100,
+    val autoScanChunkDays: Int = 14,
     val autoScanStepBackDaily: Boolean = true,
     val autoScanCursorEndKey: String = "",
     val autoScanAiSummary: Boolean = true,

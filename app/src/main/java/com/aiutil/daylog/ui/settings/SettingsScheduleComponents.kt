@@ -99,6 +99,7 @@ fun ScheduledAutoScanCard(
             modifier = if (wrapInCard) Modifier.padding(14.dp) else Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            val safeChunkDays = settings.autoScanChunkDays.coerceIn(1, ScheduledScanPlanner.MAX_AUTO_SCAN_CHUNK_DAYS)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -112,7 +113,7 @@ fun ScheduledAutoScanCard(
                     )
                     Text(
                         text = if (settings.autoScanEnabled) {
-                            "매일 ${formatKoreanHourMinute(settings.autoScanHour, settings.autoScanMinute)} · ${settings.autoScanChunkDays}일씩 수집"
+                            "매일 ${formatKoreanHourMinute(settings.autoScanHour, settings.autoScanMinute)} · ${safeChunkDays}일씩 수집"
                         } else {
                             "꺼짐 (켜면 지정한 시각마다 과거 데이터를 자동 수집합니다)"
                         },
@@ -170,10 +171,14 @@ fun ScheduledAutoScanCard(
                     }
                 }
 
-                // 2. 1회 불러올 일수
-                Text("1회 불러올 일수", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                val chunkPresets = listOf(30, 60, 100, 180)
-                val isCustomChunk = settings.autoScanChunkDays !in chunkPresets
+                // 2. 1회 불러올 일수 (무료 API 키 기준 안정 상한 30일)
+                Text(
+                    text = "1회 불러올 일수 (최대 ${ScheduledScanPlanner.MAX_AUTO_SCAN_CHUNK_DAYS}일)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                val chunkPresets = listOf(7, 14, 21, 30)
+                val isCustomChunk = safeChunkDays !in chunkPresets
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -182,7 +187,7 @@ fun ScheduledAutoScanCard(
                 ) {
                     chunkPresets.forEach { days ->
                         FilterChip(
-                            selected = settings.autoScanChunkDays == days,
+                            selected = safeChunkDays == days,
                             onClick = {
                                 onUpdateSettings {
                                     it.copy(autoScanChunkDays = days, autoScanCursorEndKey = "")
@@ -195,10 +200,15 @@ fun ScheduledAutoScanCard(
                         selected = isCustomChunk,
                         onClick = { showChunkDaysDialog = true },
                         label = {
-                            Text(if (isCustomChunk) "직접 (${settings.autoScanChunkDays}일)" else "직접")
+                            Text(if (isCustomChunk) "직접 (${safeChunkDays}일)" else "직접")
                         },
                     )
                 }
+                Text(
+                    text = "무료 API 키 기준 할당량 초과(429) 없이 안정적으로 백업하기 위해 최대 ${ScheduledScanPlanner.MAX_AUTO_SCAN_CHUNK_DAYS}일로 제한됩니다.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -209,9 +219,9 @@ fun ScheduledAutoScanCard(
                         Text("매일 이어서 더 과거로 불러오기", style = MaterialTheme.typography.bodySmall)
                         Text(
                             text = if (settings.autoScanStepBackDaily) {
-                                "어제 구간 이전 ${settings.autoScanChunkDays}일을 차례로 수집"
+                                "어제 구간 이전 ${safeChunkDays}일을 차례로 수집"
                             } else {
-                                "매일 최근 ${settings.autoScanChunkDays}일만 새로고침"
+                                "매일 최근 ${safeChunkDays}일만 새로고침"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -344,29 +354,38 @@ fun ScheduledAutoScanCard(
     }
 
     if (showChunkDaysDialog) {
+        val maxChunk = ScheduledScanPlanner.MAX_AUTO_SCAN_CHUNK_DAYS
         var chunkDraft by remember(settings.autoScanChunkDays) {
-            mutableStateOf(settings.autoScanChunkDays.toString())
+            mutableStateOf(settings.autoScanChunkDays.coerceIn(1, maxChunk).toString())
         }
         val parsed = chunkDraft.trim().toIntOrNull()
-        val isValid = parsed != null && parsed in 1..365
+        val isValid = parsed != null && parsed in 1..maxChunk
         AlertDialog(
             onDismissRequest = { showChunkDaysDialog = false },
-            title = { Text("1회 불러올 일수 설정") },
+            title = { Text("1회 불러올 일수 설정 (최대 ${maxChunk}일)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "예약 실행 1회당 과거 며칠치를 불러올지 입력하세요. (1~365일)",
+                        text = "무료 API 키 할당량(429) 초과 방지를 위해 1회 최대 ${maxChunk}일까지만 설정할 수 있습니다. (1~${maxChunk}일)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     OutlinedTextField(
                         value = chunkDraft,
-                        onValueChange = { input -> chunkDraft = input.filter { it.isDigit() }.take(3) },
-                        label = { Text("일수") },
+                        onValueChange = { input -> chunkDraft = input.filter { it.isDigit() }.take(2) },
+                        label = { Text("일수 (1~$maxChunk)") },
+                        isError = chunkDraft.isNotBlank() && !isValid,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (parsed != null && parsed > maxChunk) {
+                        Text(
+                            text = "최대 ${maxChunk}일을 초과해 설정할 수 없습니다.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             },
             confirmButton = {

@@ -237,7 +237,7 @@ fun AppRoot(
             return
         }
         if (isBusyScanning) return
-        val keys = DateUtils.dateKeysBetween(startDateKey, endDateKey, maxDays = 180)
+        val keys = DateUtils.dateKeysBetween(startDateKey, endDateKey, maxDays = ScheduledScanPlanner.MAX_AUTO_SCAN_CHUNK_DAYS)
         if (keys.isEmpty()) return
         autoScannedDates = autoScannedDates + keys
 
@@ -245,7 +245,7 @@ fun AppRoot(
         App.ingest.launchBatchIngestInAppScope(
             startDateKey = startDateKey,
             endDateKey = endDateKey,
-            maxDays = 180,
+            maxDays = ScheduledScanPlanner.MAX_AUTO_SCAN_CHUNK_DAYS,
         ) { result, fromLabel, toLabel ->
             scope.launch {
                 val extraParts = buildList {

@@ -98,7 +98,7 @@ class ScheduledScanWorker(
             dateKeys = window.dateKeys,
             isScheduled = true,
             summarizeDayBriefing = true,
-            maxDayBriefings = 60,
+            maxDayBriefings = ScheduledScanPlanner.MAX_AUTO_SCAN_CHUNK_DAYS,
             updateUiProgress = true,
             onProgressText = { stageMsg ->
                 updateProgressNotification("Daylog 예약 데이터 · AI 요약 저장 중", stageMsg)

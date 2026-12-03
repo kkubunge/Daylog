@@ -12,30 +12,46 @@ import java.util.Calendar
 class ScheduledScanPlannerTest {
 
     @Test
-    fun `매일 새벽 2시 100일씩 과거로 이어서 스캔할 때 날짜 구간과 다음 커서를 정확히 계산한다`() {
+    fun `매일 새벽 2시 14일씩 과거로 이어서 스캔할 때 날짜 구간과 다음 커서를 정확히 계산한다`() {
         val baseSettings = DaylogSettings(
             autoScanEnabled = true,
             autoScanHour = 2,
             autoScanMinute = 0,
             autoScanStartDateKey = "2026-11-17",
-            autoScanChunkDays = 100,
+            autoScanChunkDays = 14,
             autoScanStepBackDaily = true,
         )
 
-        // 1회차: 2026-11-17부터 100일 (2026-08-10 ~ 2026-11-17)
+        // 1회차: 2026-11-17부터 14일 (2026-11-04 ~ 2026-11-17)
         val first = ScheduledScanPlanner.computeNextWindow(baseSettings, todayKey = "2026-11-17")
-        assertEquals("2026-08-10", first.startDateKey)
+        assertEquals("2026-11-04", first.startDateKey)
         assertEquals("2026-11-17", first.endDateKey)
-        assertEquals(100, first.dateKeys.size)
-        assertEquals("2026-08-09", first.nextCursorEndKey)
+        assertEquals(14, first.dateKeys.size)
+        assertEquals("2026-11-03", first.nextCursorEndKey)
 
-        // 2회차: 다음 커서(2026-08-09)부터 다시 100일
+        // 2회차: 다음 커서(2026-11-03)부터 다시 14일
         val secondSettings = baseSettings.copy(autoScanCursorEndKey = first.nextCursorEndKey)
         val second = ScheduledScanPlanner.computeNextWindow(secondSettings, todayKey = "2026-11-18")
-        assertEquals("2026-08-09", second.endDateKey)
-        assertEquals(100, second.dateKeys.size)
-        assertEquals("2026-05-02", second.startDateKey)
-        assertEquals("2026-05-01", second.nextCursorEndKey)
+        assertEquals("2026-11-03", second.endDateKey)
+        assertEquals(14, second.dateKeys.size)
+        assertEquals("2026-10-21", second.startDateKey)
+        assertEquals("2026-10-20", second.nextCursorEndKey)
+    }
+
+    @Test
+    fun `1회 불러올 일수가 상한 30일을 초과해 저장되어 있어도 최대 30일까지만 계산한다`() {
+        val overLimitSettings = DaylogSettings(
+            autoScanEnabled = true,
+            autoScanStartDateKey = "2026-12-03",
+            autoScanChunkDays = 180,
+            autoScanStepBackDaily = true,
+        )
+        val window = ScheduledScanPlanner.computeNextWindow(overLimitSettings, todayKey = "2026-12-03")
+        assertEquals(ScheduledScanPlanner.MAX_AUTO_SCAN_CHUNK_DAYS, window.dateKeys.size)
+        assertEquals(30, window.dateKeys.size)
+        assertEquals("2026-11-04", window.startDateKey)
+        assertEquals("2026-12-03", window.endDateKey)
+        assertEquals("2026-11-03", window.nextCursorEndKey)
     }
 
     @Test

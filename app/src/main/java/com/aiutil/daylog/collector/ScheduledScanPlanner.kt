@@ -13,6 +13,9 @@ import java.util.Calendar
  */
 object ScheduledScanPlanner {
 
+    // 무료 API 키 할당량(429) 초과 없이 1사이클 내 안정 완료할 수 있는 최대 일수 상한
+    const val MAX_AUTO_SCAN_CHUNK_DAYS = 30
+
     data class ScanWindow(
         val startDateKey: String,
         val endDateKey: String,
@@ -21,7 +24,7 @@ object ScheduledScanPlanner {
     )
 
     fun computeNextWindow(settings: DaylogSettings, todayKey: String): ScanWindow {
-        val chunk = settings.autoScanChunkDays.coerceIn(1, 365)
+        val chunk = settings.autoScanChunkDays.coerceIn(1, MAX_AUTO_SCAN_CHUNK_DAYS)
         val anchorEnd = settings.autoScanStartDateKey.ifBlank { todayKey }
         val endKey = if (settings.autoScanStepBackDaily && settings.autoScanCursorEndKey.isNotBlank()) {
             settings.autoScanCursorEndKey
