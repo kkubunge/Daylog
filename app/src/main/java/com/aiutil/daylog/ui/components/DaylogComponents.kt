@@ -556,7 +556,8 @@ fun ActivityLogRow(
         DateUtils.formatTimeHm(item.timestampMs)
     }
     val fullBodyText = item.fullText.ifBlank { item.detail }
-    val hasExpandableContent = fullBodyText.isNotBlank() || item.aiCallSummary.isNotBlank()
+    val hasCallRecording = item.type == ActivityType.CALL && item.audioUri.isNotBlank()
+    val hasExpandableContent = fullBodyText.isNotBlank() || item.aiCallSummary.isNotBlank() || hasCallRecording
     var showFullDialog by remember(item.id) { mutableStateOf(false) }
 
     Surface(
@@ -761,7 +762,7 @@ private fun ActivityFullTextDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 360.dp)
+                    .heightIn(max = 440.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -774,6 +775,13 @@ private fun ActivityFullTextDialog(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
+                }
+                if (item.type == ActivityType.CALL && item.audioUri.isNotBlank()) {
+                    CallRecordingPlayerCard(
+                        audioUri = item.audioUri,
+                        fallbackDurationSec = item.durationSec,
+                        callerTitle = item.title,
+                    )
                 }
                 if (item.aiCallSummary.isNotBlank()) {
                     Surface(
