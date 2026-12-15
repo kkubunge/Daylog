@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aiutil.daylog.collector.PhoneDataCollector
@@ -81,6 +82,10 @@ fun FeedScreen(
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(FeedFilter.ALL) }
+
+    val storedDataDayCount = remember(records) {
+        records.count { it.hasAnyData }
+    }
 
     val filtered = remember(records, query, filter) {
         val q = query.trim().lowercase()
@@ -123,6 +128,13 @@ fun FeedScreen(
                             )
                         },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        trailingIcon = {
+                            if (query.isNotEmpty()) {
+                                IconButton(onClick = { query = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "검색어 지우기", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f),
@@ -166,6 +178,14 @@ fun FeedScreen(
                             label = { Text(f.label, style = MaterialTheme.typography.labelMedium) },
                         )
                     }
+                }
+
+                if (storedDataDayCount > 0 && query.isNotBlank()) {
+                    Text(
+                        text = "저장된 ${storedDataDayCount}일 기록 중 ${filtered.size}일 일치",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -223,6 +243,11 @@ fun FeedScreen(
 
         if (filtered.isEmpty()) {
             item(key = "feed_empty") {
+                val emptyReason = resolveFeedEmptyReason(
+                    storedDataDayCount = storedDataDayCount,
+                    normalizedQuery = query.trim(),
+                    isAllFilter = filter == FeedFilter.ALL,
+                )
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(14.dp),
@@ -233,16 +258,80 @@ fun FeedScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.padding(24.dp),
                     ) {
-                        Text("조회된 날짜별 데이터가 없습니다", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "달력에서 날짜를 누르거나 설정에서 '최근 7일/30일 일괄 스캔'을 실행하면 기록이 쌓입니다.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedButton(onClick = onOpenSettings) {
-                            Text("일괄 스캔 및 설정 열기")
+                        when (emptyReason) {
+                            FeedEmptyReason.NO_SEARCH_RESULTS -> {
+                                Text(
+                                    text = "\"${query.trim()}\" 검색 결과가 없습니다",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = buildString {
+                                        append("현재 저장된 ${storedDataDayCount}일 치 데이터에서 일치하는 기록을 찾지 못했습니다.")
+                                        if (filter != FeedFilter.ALL) {
+                                            append("\n'${filter.label}' 필터가 선택되어 있으니 '전체'로 바꿔 보거나 'AI 질문'을 눌러 보세요.")
+                                        } else {
+                                            append("\n오른쪽 'AI 질문'으로 비슷한 의미의 기록도 찾아볼 수 있습니다.")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = { query = "" }) {
+                                        Text("검색어 지우기")
+                                    }
+                                    if (filter != FeedFilter.ALL) {
+                                        OutlinedButton(onClick = { filter = FeedFilter.ALL }) {
+                                            Text("전체 필터")
+                                        }
+                                    } else if (hasGeminiKey) {
+                                        Button(
+                                            onClick = { onAskAi(query) },
+                                            enabled = !isAiSearching,
+                                        ) {
+                                            Text("AI 질문")
+                                        }
+                                    }
+                                }
+                            }
+
+                            FeedEmptyReason.NO_FILTER_MATCH -> {
+                                Text(
+                                    text = "저장된 ${storedDataDayCount}일 기록 중 '${filter.label}' 항목이 없습니다",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedButton(onClick = { filter = FeedFilter.ALL }) {
+                                    Text("전체 보기")
+                                }
+                            }
+
+                            FeedEmptyReason.NO_STORED_RECORDS -> {
+                                Text(
+                                    text = "저장된 날짜별 기록이 없습니다",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "달력 화면에서 오늘 날짜를 새로고침하거나, 설정 > 과거 데이터 불러오기에서 기간을 불러오면 기록이 쌓입니다.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedButton(onClick = onOpenSettings) {
+                                    Text("과거 데이터 불러오기")
+                                }
+                            }
                         }
                     }
                 }
@@ -461,6 +550,25 @@ fun FeedScreen(
                 }
             }
         }
+    }
+}
+
+internal enum class FeedEmptyReason {
+    NO_STORED_RECORDS,
+    NO_SEARCH_RESULTS,
+    NO_FILTER_MATCH,
+}
+
+internal fun resolveFeedEmptyReason(
+    storedDataDayCount: Int,
+    normalizedQuery: String,
+    isAllFilter: Boolean,
+): FeedEmptyReason {
+    return when {
+        storedDataDayCount <= 0 -> FeedEmptyReason.NO_STORED_RECORDS
+        normalizedQuery.isNotBlank() -> FeedEmptyReason.NO_SEARCH_RESULTS
+        !isAllFilter -> FeedEmptyReason.NO_FILTER_MATCH
+        else -> FeedEmptyReason.NO_STORED_RECORDS
     }
 }
 
