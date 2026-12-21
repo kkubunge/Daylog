@@ -44,7 +44,7 @@
 ## 빌드 및 내려받기
 
 - `master` 브랜치 푸시 시 GitHub Actions([android-build.yml](.github/workflows/android-build.yml))가 단위 테스트(`testDebugUnitTest`, 12개 파일 47건)와 디버그 APK(`assembleDebug`) 빌드 및 `version.json` 메타데이터 생성을 자동 수행합니다.
-- **[Releases의 `latest`](https://github.com/kkubunge/Daylog/releases/tag/latest)** 에서 `Daylog-debug.apk`를 내려받아 최초 설치할 수 있으며, 이후에는 앱 상단 배너 또는 `설정 > 앱 업데이트`에서 원터치로 업데이트할 수 있습니다.
+- **[Releases의 `latest`](https://github.com/kkubunge/Daylog/releases/tag/latest)** 에서 `Daylog-debug.apk`를 내려받아 최초 설치할 수 있으며, 이후에는 앱 상단 배너 또는 `설정 > 앱 · 디버그 > 앱 업데이트`에서 원터치로 업데이트할 수 있습니다.
 
 ## 아키텍처 및 인수인계 문서 (`docs/handoff/`)
 
@@ -52,3 +52,4 @@
 - [02_INTERFACE_SPEC.md](docs/handoff/02_INTERFACE_SPEC.md) — Gemini API(인라인/Files API/429), 4경로 통화 녹음 매칭, 예산·스키마 및 시크릿 보안 규격
 - [03_DECISIONS_AND_GOTCHAS.md](docs/handoff/03_DECISIONS_AND_GOTCHAS.md) — 주요 설계 의사결정(ADR), **Do Not Touch** 제약 및 트러블슈팅 이력
 - [04_HANDOFF_STATUS.md](docs/handoff/04_HANDOFF_STATUS.md) — 구현 완료 범위, 보안 점검 현황, 알려진 한계, 단위 테스트 검증 및 다음 작업 과제
+- [AGENTS.md](AGENTS.md) — 에이전트 개발·검증 규칙 및 핵심 Do Not Touch 요약

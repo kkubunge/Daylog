@@ -36,10 +36,11 @@
 ### 3.2 미완성 / 알려진 한계 (향후 보완 대상)
 - 코드 내 `TODO` / `FIXME` / `HACK` 주석 **0건**.
 - **백업 JSON 가져오기(Import/복원) 미구현**: 현재는 JSON 내보내기(`shareBackupJson`)만 구현되어 있어 기기 초기화·변경 시 앱 내 복원 메뉴가 필요함.
-- **`geminiApiKey` 로컬 평문 저장**: 앱 내부 전용 `SharedPreferences("daylog_v2_settings", MODE_PRIVATE)`에 저장되어 일반 앱은 접근할 수 없으나, 루팅 기기 대비 Android Keystore 기반 암호화 저장소 전환이 권장됨.
+- **`geminiApiKey` 로컬 평문 저장 및 자동 백업·쿼리 전달 주의**: 앱 내부 전용 `SharedPreferences("daylog_v2_settings", MODE_PRIVATE)`에 저장되어 일반 앱은 접근할 수 없으나, `AndroidManifest.xml`의 `android:allowBackup="true"`에 대한 `dataExtractionRules`/`fullBackupContent` 제외 규칙이 없어 OS 클라우드 자동 백업 노출 리스크가 있고, `resolveGeminiEndpoints`가 `?key=` URL 쿼리를 `x-goog-api-key` 헤더와 중복 전달하고 있음(루팅 대비 Android Keystore 암호화 및 헤더 전용 전환 권장).
 - **원자적 파일 쓰기 일부 미적용**: `AppErrorLogStore`는 `.tmp` → `renameTo` 원자적 교체를 사용하나, `DaylogStore` · `LocationVisitStore` · `SnsCaptureStore` · `ScanHistoryStore` 4종은 직접 `writeText`를 사용 중임.
 - **로컬 Gradle Wrapper 스크립트(`gradlew`, `gradlew.bat`, `gradle-wrapper.jar`) 미포함**: CI(`gradle/actions/setup-gradle@v4`) 또는 로컬 설치 Gradle 8.9에 의존.
 - **Gemini 모델 목록 하드코딩 & 계측 테스트 부재**: 모델 우선순위가 `GeminiClient.kt` 상수로 고정되어 있으며, `app/src/androidTest` UI/계측 테스트는 아직 없음.
+- **과거 CI 실패 로그 파일 잔존**: `ci-logs/last-build-errors.md`에 과거 커밋(`9ca03305`)의 빌드 실패 로그가 남아 있으나, 최신 기능 커밋(`9d3dfc1`) 기준 CI 빌드는 정상 통과 상태임.
 
 ---
 
@@ -61,7 +62,7 @@ gradle testDebugUnitTest assembleDebug --stacktrace --no-daemon
   8. `ui/feed/FeedSearchTest.kt` (3건) — 카테고리 스코프 격리 검색, 일치 스니펫 추출, 빈 상태 사유 분기
   9. `update/AppUpdaterTest.kt` (3건) — `versionCode` 및 `buildId` 기반 신규 버전 판별
   10. `collector/DataIngestBudgetTest.kt` (2건) — Wi-Fi/모바일·예약/수동 배치 예산 및 이어하기 체이닝 조건 검증
-  11. `data/AppErrorLogStoreTest.kt` (2건) — 로그 저장·상한 유지·공유 포맷 및 미연결 버퍼 플러시 검증
+  11. `data/AppErrorLogStoreTest.kt` (2건) — 로그 저장·재로딩 최신순/상한·초기화 및 공유 텍스트 포맷팅 검증
   12. `util/DateUtilsTest.kt` (1건) — 날짜 키 및 기간 계산 검증
 - **기대 결과**: `47 tests completed, 0 failed` 및 `app/build/outputs/apk/debug/app-debug.apk` 생성.
 
@@ -69,6 +70,6 @@ gradle testDebugUnitTest assembleDebug --stacktrace --no-daemon
 
 ## 5. 다음 개발 시작점 (Next Steps)
 1. **백업 JSON 가져오기(Import / 병합·덮어쓰기 복원)** 기능을 `DaylogStore`와 `SettingsSheet > 백업 및 초기화`에 추가(선택적 암호화 백업 검토).
-2. `DaylogStore`, `LocationVisitStore`, `SnsCaptureStore`, `ScanHistoryStore` 4개 저장소에 `.tmp` → `renameTo` 원자적 저장 패턴을 공통 적용하고 `geminiApiKey`를 Android Keystore 기반으로 암호화.
+2. `DaylogStore`, `LocationVisitStore`, `SnsCaptureStore`, `ScanHistoryStore` 4개 저장소에 `.tmp` → `renameTo` 원자적 저장 패턴을 공통 적용하고, `geminiApiKey`의 Android Keystore 기반 암호화, `dataExtractionRules`/`fullBackupContent`에서의 `daylog_v2_settings` 백업 제외, `x-goog-api-key` 헤더 전용 인증 전환을 검토.
 3. 저장소에 `gradlew` / `gradlew.bat` 래퍼를 포함해 로컬 단독 빌드 편의성을 높이고, 설정 화면에서 우선 호출할 Gemini 모델명을 선택/수정할 수 있도록 외부화.
 4. 수년 치 라이프로그 누적 시 메모리·I/O 최적화를 위한 연·월별 JSON 샤딩 또는 Room(SQLite FTS 전문 검색) 마이그레이션 검토.

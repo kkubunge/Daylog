@@ -18,7 +18,7 @@
 | 단위 테스트 | `junit:junit:4.13.2`, `kotlinx-coroutines-test:1.9.0` (순수 JVM 테스트 12개 파일, 총 **47건** `@Test`, Robolectric 미사용) |
 | 상태 및 의존성 관리 | `App.onCreate()` 수동 전역 싱글턴(`App.companion` `lateinit var`) + `StateFlow` 단방향 반응형 UI |
 
-### 권한 및 매니페스트 컴포넌트 (`AndroidManifest.xml`, 권한 19개)
+### 권한 및 매니페스트 컴포넌트 (`AndroidManifest.xml`, `<uses-permission>` 21개 + 서비스 권한 1개)
 - **네트워크 / 인앱 업데이트**: `INTERNET`, `ACCESS_NETWORK_STATE`, `REQUEST_INSTALL_PACKAGES`
 - **사진 / 통화 녹음 오디오 / EXIF 원본 위치**: `READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED`, `READ_MEDIA_AUDIO`, `ACCESS_MEDIA_LOCATION`, `READ_EXTERNAL_STORAGE`(`maxSdkVersion="32"`)
 - **통화 / 연락처 / 문자 / 달력**: `READ_CALL_LOG`, `READ_CONTACTS`, `READ_SMS`, `READ_CALENDAR`

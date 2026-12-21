@@ -81,7 +81,7 @@
   - 심야·장기 체류(`>= 180분` 또는 `22~05시 && >= 45분`) 시 동시간대 오프라인 결제 단서가 없는 1층 상가/편의점/카페/식당 POI를 억제하고 주거지/건물명을 유지.
 - **`FeedScreen` 검색 규격 (`ui/feed/FeedScreen.kt`)**:
   - `matchesFeedRecordFilterAndQuery`: 필터가 `ALL`일 때는 날짜·메모·일일 브리핑·장소(`nearbyPoi` 포함)·사진 캡션·활동(`aiCallSummary` 포함) 전체를 검색하고, 특정 카테고리 필터(`NOTE`, `PLACE`, `PHOTO`, `PAYMENT`, `CALL`, `SMS`, `SNS`) 선택 시에는 **해당 카테고리 데이터 필드 내부에서만** 검색어 일치를 판정.
-  - `extractMatchedSnippets`: 검색·필터 활성 시 일치한 항목만 최대 4건 스니펫으로 추출해 카드에 표시하며, 결과 없음 상태는 `NO_STORED_RECORDS` / `NO_FILTER_MATCH` / `NO_SEARCH_RESULTS` 3가지로 분기.
+  - `extractMatchedFeedSnippets`: 검색·필터 활성 시 일치한 항목만 최대 4건 스니펫으로 추출해 카드에 표시하며, 결과 없음 상태는 `NO_STORED_RECORDS` / `NO_FILTER_MATCH` / `NO_SEARCH_RESULTS` 3가지로 분기.
 
 ---
 
@@ -116,10 +116,10 @@
 
 | 보안 항목 | 현재 적용된 보호 메커니즘 및 운영 규칙 | 주의사항 / 절대 금지 |
 | :--- | :--- | :--- |
-| **Gemini API 키 (`geminiApiKey`)** | • 코드·리소스·CI 워크플로에 키 하드코딩 0건 (사용자 기기 `SharedPreferences`에만 보관)<br>• **로그 마스킹**: `GeminiClient` 진단 로그 기록 시 `url.substringAfter("://").substringBefore("?")`로 `?key=...` 쿼리를 제거하고, 키 유형은 `AQ.*` / `AIza*` / `len=N` 힌트만 기록하여 `app_error_logs_v1.json` 공유 시 키 유출 원천 차단 | `GoogleAI_PJT\token.txt` 또는 실제 API 키 평문을 소스·테스트·문서·커밋에 절대 기록 금지 |
+| **Gemini API 키 (`geminiApiKey`)** | • 코드·리소스·CI 워크플로에 키 하드코딩 0건 (사용자 기기 `SharedPreferences`에만 보관)<br>• **로그 마스킹**: `GeminiClient` 진단 로그 기록 시 `url.substringAfter("://").substringBefore("?")`로 `?key=...` 쿼리를 제거하고, 키 유형은 `AQ.*` / `AIza*` / `len=N` 힌트만 기록하여 `app_error_logs_v1.json` 공유 시 키 유출 원천 차단<br>• **보완 권장**: `AndroidManifest.xml`이 `android:allowBackup="true"`로 설정되어 있어 OS 클라우드 자동 백업 시 `daylog_v2_settings` 평문 키가 포함될 수 있으므로 `dataExtractionRules`/`fullBackupContent`에서 제외 권장. `resolveGeminiEndpoints`의 `?key=` URL 쿼리 중복 전달도 향후 `x-goog-api-key` 헤더 전용 전환 권장 | `GoogleAI_PJT\token.txt` 또는 실제 API 키 평문을 소스·테스트·문서·커밋에 절대 기록 금지 |
 | **원격 오디오 임시 파일 (Files API)** | `> 12MB` 통화 녹음 업로드 시 추론 성공/실패/예외 여부와 무관하게 `finally { deleteUploadedFile(...) }`에서 즉시 원격 `DELETE` 수행 | `finally` 삭제 블록 제거 금지 |
 | **디버그 서명 키 (`app/debug.keystore`)** | GitHub Releases OTA 인앱 덮어쓰기 업데이트 서명 일관성 유지용 전용 디버그 키 | Play 스토어 상용 배포 키로 재사용 금지, 파일 교체·삭제 금지 |
-| **백업 JSON 및 디버그 로그 외부 공유** | `shareBackupJson` 및 `formatLogsForShare`는 사용자가 직접 공유 시트를 열었을 때만 실행되는 완전 로컬 구조 (외부 분석/원격 텔레메트리 서버 전송 0건) | 백업 JSON에는 위치 좌표·통화 요약·문자 본문이, 디버그 로그에는 통화 상대방명·파일 URI가 포함될 수 있으므로 공개 채널 업로드 주의 |
+| **백업 JSON 및 디버그 로그 외부 공유** | `shareBackupJson()`은 `DaylogStore.exportJson()`만 내보내 `DaylogSettings.geminiApiKey`가 포함되지 않으며, `shareBackupJson`·`formatLogsForShare` 모두 사용자가 직접 공유 시트를 열었을 때만 실행되는 완전 로컬 구조 (외부 분석/원격 텔레메트리 서버 전송 0건) | 백업 JSON에는 위치 좌표·통화 요약·문자 본문이, 디버그 로그에는 통화 상대방명·파일 URI가 포함될 수 있으므로 공개 채널 업로드 주의 |
 
 ---
 

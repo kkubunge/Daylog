@@ -2,7 +2,7 @@
 
 ## 1. 작업 전 필수 선독
 코드 수정·기능 추가 전에 반드시 아래 인수인계 문서 4종을 먼저 읽고 설계 의도와 제약을 확인하세요.
-- `docs/handoff/01_ARCHITECTURE.md` — 전체 구조, 19개 권한, WorkManager/Service, 파일 매핑
+- `docs/handoff/01_ARCHITECTURE.md` — 전체 구조, 21개 권한(+서비스 권한 1개), WorkManager/Service, 파일 매핑
 - `docs/handoff/02_INTERFACE_SPEC.md` — Gemini Files API/429, 수집/필터/예산, 저장소 스키마
 - `docs/handoff/03_DECISIONS_AND_GOTCHAS.md` — ADR 및 **Do Not Touch** 제약
 - `docs/handoff/04_HANDOFF_STATUS.md` — 완료 기능, 알려진 한계, 47개 단위 테스트 및 다음 작업

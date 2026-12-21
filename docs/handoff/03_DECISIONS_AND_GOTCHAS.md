@@ -54,6 +54,8 @@
    - `setRequireOriginal`을 빼면 Android가 위·경도를 `0.0`으로 마스킹해 과거 사진 기반 장소 복원이 전부 실패하며, `PlaceClassifier` / `GeocodingHelper`의 심야·장기 체류 상가 억제 로직을 완화하면 아파트·자택이 1층 편의점/카페로 오분류된다.
 8. **고정 `app/debug.keystore` 교체·삭제 금지 및 직렬화 모델 기존 필드명 변경 금지**:
    - 키스토어가 바뀌면 서명 불일치로 인앱 업데이트가 실패해 기기 내 라이프로그를 삭제 후 재설치해야 하며, `@Serializable` 모델에 새 필드를 추가할 때는 반드시 기본값(`= ...`)을 부여해 하위 호환성을 유지해야 한다.
+9. **백업 JSON(`shareBackupJson`)에 설정·API 키 혼입 금지 및 `allowBackup="true"` 보안 주의**:
+   - `shareBackupJson()`은 `DaylogStore.exportJson()`만 직렬화해야 하며, 향후 백업/복원 기능을 확장할 때도 `DaylogSettings.geminiApiKey`가 백업 파일에 평문으로 포함되지 않도록 유지해야 한다. 또한 `AndroidManifest.xml`의 `android:allowBackup="true"`로 인해 OS 자동 백업에 `daylog_v2_settings`가 포함될 수 있으므로 백업 규칙 변경 시 제외 대상을 반드시 점검해야 한다.
 
 ---
 
